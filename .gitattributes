@@ -1,0 +1,14 @@
+# 저장소에는 LF로 저장한다. Windows 개발 환경(core.autocrlf=true)에서도
+# gradlew·쉘 스크립트가 Linux CI/Docker에서 깨지지 않도록 고정한다.
+* text=auto eol=lf
+
+# Windows 전용 스크립트만 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 바이너리
+*.jar binary
+*.png binary
+*.jpg binary
+*.gif binary
