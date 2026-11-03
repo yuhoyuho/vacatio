@@ -1,0 +1,21 @@
+spring:
+  application:
+    name: staygate-core
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: always
+      # liveness/readiness 그룹: 인프라(Mongo·Redis) 없이도 프로세스 생존 여부를 확인할 수 있다.
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
