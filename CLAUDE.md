@@ -25,7 +25,8 @@ Kotlin 2.3.21 · JDK 21 · Spring Boot 4.1.2 (MVC, 동기) · MongoDB(단일 노
 .\gradlew.bat build            # 전체 빌드 + 테스트
 .\gradlew.bat :core:test       # 모듈 단위 테스트
 .\gradlew.bat :core:bootRun    # 앱 실행
-.\gradlew.bat :checker:run     # 정합성 검사기
+docker compose -f infra/docker-compose.yml up -d   # Mongo(rs0)·Redis·Prometheus(9090)·Grafana(3000)
+.\scripts\check.ps1            # 정합성 검사기 (종료 코드 0 위반 없음 / 1 위반 / 2 실행 오류)
 ```
 Git Bash에서는 `. scripts/env.sh` 후 `./gradlew ...`.
 
@@ -46,6 +47,8 @@ Git Bash에서는 `. scripts/env.sh` 후 `./gradlew ...`.
 - `@AutoConfigureMockMvc` → `org.springframework.boot.webmvc.test.autoconfigure`
 - `@AutoConfigureMetrics` → `org.springframework.boot.micrometer.metrics.test.autoconfigure` (테스트에서 Prometheus 엔드포인트를 쓰려면 필요)
 - Jackson 3: `tools.jackson.*` / Testcontainers 2.x: `org.testcontainers.mongodb.MongoDBContainer`
+- Testcontainers 2.x `MongoDBContainer`는 replica set이 **기본값이 아니다** → 트랜잭션 테스트는 `.withReplicaSet()` 필수. Docker 없는 로컬을 위해 `@Testcontainers(disabledWithoutDocker = true)`
+- Mongo 접속 속성은 `spring.mongodb.uri` (`spring.data.mongodb.*`는 폐기). Redis는 여전히 `spring.data.redis.*`
 
 ## 작업 기록 (Notion)
 모든 구현 과정을 Notion `vacatio` 페이지에 남긴다.
