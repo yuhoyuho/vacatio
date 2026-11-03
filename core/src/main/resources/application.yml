@@ -1,6 +1,14 @@
 spring:
   application:
     name: staygate-core
+  # infra/docker-compose.yml의 단일 노드 replica set(rs0). Boot 4에서는 spring.mongodb.* (spring.data.mongodb.*는 폐기).
+  # directConnection=true: 단일 노드라 멤버 탐색 없이 바로 primary에 붙는다. 트랜잭션은 그대로 동작한다.
+  mongodb:
+    uri: ${STAYGATE_MONGO_URI:mongodb://localhost:27017/staygate?directConnection=true}
+  data:
+    redis:
+      host: ${STAYGATE_REDIS_HOST:localhost}
+      port: 6379
 
 server:
   port: 8080

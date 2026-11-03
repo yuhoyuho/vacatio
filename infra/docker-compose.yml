@@ -1,0 +1,71 @@
+# StayGate 로컬 인프라. 앱(core·시뮬레이터)은 호스트에서 bootRun으로 실행한다.
+#   docker compose -f infra/docker-compose.yml up -d
+# 이미지 태그는 고정한다(latest 금지). Testcontainers 테스트도 같은 Mongo 태그를 쓴다.
+name: staygate
+
+services:
+  mongo:
+    image: mongo:8.0.34
+    # 멀티 도큐먼트 트랜잭션은 replica set이 필요하다 → 단일 노드 replica set(rs0).
+    command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    # 최초 기동 시 replica set을 초기화한다. 멤버 호스트를 localhost:27017로 두어
+    # 호스트의 앱이 replica set 탐색 후에도 같은 주소로 접속할 수 있게 한다.
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status().ok } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }).ok }"
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+
+  redis:
+    image: redis:8.8.4
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.14.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    # 호스트에서 실행 중인 앱(8080~8082)을 수집하기 위함. Linux에서도 동작하도록 명시한다.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:13.2.5
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin # 로컬 전용
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+volumes:
+  mongo-data:
+  prometheus-data:
+  grafana-data:
