@@ -22,6 +22,8 @@ spring-boot-starter-data-redis = { module = "org.springframework.boot:spring-boo
 micrometer-registry-prometheus = { module = "io.micrometer:micrometer-registry-prometheus" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect" }
 jackson-module-kotlin = { module = "tools.jackson.module:jackson-module-kotlin" }
+# checker는 Spring 없이 드라이버만 쓴다 (버전은 Boot BOM)
+mongodb-driver-sync = { module = "org.mongodb:mongodb-driver-sync" }
 
 # 테스트
 spring-boot-starter-webmvc-test = { module = "org.springframework.boot:spring-boot-starter-webmvc-test" }

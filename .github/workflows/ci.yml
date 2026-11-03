@@ -63,6 +63,17 @@ jobs:
           docker compose -f infra/docker-compose.yml exec -T mongo \
             mongosh --quiet --eval 'const h = db.hello(); if (h.setName !== "rs0" || !h.isWritablePrimary) { printjson(h); quit(1) }; print("rs0 primary ok")'
 
+      - uses: actions/setup-java@v5
+        with:
+          distribution: corretto
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      # 호스트(러너)에서 compose의 Mongo에 접속해 스냅샷 읽기까지 수행 → 종료 코드 0이어야 한다.
+      - name: Consistency checker against compose stack
+        run: scripts/check.sh
+
       - name: Show logs on failure
         if: failure()
         run: docker compose -f infra/docker-compose.yml logs --no-color

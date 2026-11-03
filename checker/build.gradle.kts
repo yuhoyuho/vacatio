@@ -4,6 +4,14 @@ plugins {
     application
 }
 
+// ADR 0005: core에 의존하지 않는다. Mongo 드라이버만 쓴다.
+dependencies {
+    implementation(libs.mongodb.driver.sync)
+
+    testImplementation(libs.testcontainers.junit.jupiter)
+    testImplementation(libs.testcontainers.mongodb)
+}
+
 application {
     mainClass = "com.yuhoyuho.staygate.checker.CheckerMainKt"
 }
