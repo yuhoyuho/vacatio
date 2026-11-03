@@ -14,13 +14,14 @@ services:
       - mongo-data:/data/db
     # 최초 기동 시 replica set을 초기화한다. 멤버 호스트를 localhost:27017로 두어
     # 호스트의 앱이 replica set 탐색 후에도 같은 주소로 접속할 수 있게 한다.
+    # primary 선출이 끝나야 healthy(종료 코드 0) → depends_on/--wait가 쓰기 가능 시점을 기다린다.
     healthcheck:
       test:
         - CMD
         - mongosh
         - --quiet
         - --eval
-        - "try { rs.status().ok } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }).ok }"
+        - "try { rs.status() } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }) }; quit(db.hello().isWritablePrimary ? 0 : 1)"
       interval: 5s
       timeout: 10s
       retries: 30

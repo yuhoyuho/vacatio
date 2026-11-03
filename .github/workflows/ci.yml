@@ -37,3 +37,36 @@ jobs:
           name: test-reports
           path: "**/build/reports/tests/"
           retention-days: 7
+
+  # 로컬 인프라(infra/) 검증: 설정 구문 + 실제 기동 시 Mongo replica set 초기화.
+  infra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate compose file
+        run: docker compose -f infra/docker-compose.yml config --quiet
+
+      - name: Validate Prometheus config (promtool, compose와 같은 이미지 태그)
+        run: |
+          image=$(docker compose -f infra/docker-compose.yml config --images | grep prom/prometheus)
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/infra/prometheus:/etc/prometheus:ro" \
+            "$image" check config /etc/prometheus/prometheus.yml
+
+      - name: Start stack and wait for health checks
+        run: docker compose -f infra/docker-compose.yml up -d --wait --wait-timeout 180
+
+      - name: Mongo replica set is initialized and primary
+        run: |
+          docker compose -f infra/docker-compose.yml exec -T mongo \
+            mongosh --quiet --eval 'const h = db.hello(); if (h.setName !== "rs0" || !h.isWritablePrimary) { printjson(h); quit(1) }; print("rs0 primary ok")'
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose -f infra/docker-compose.yml logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f infra/docker-compose.yml down -v
