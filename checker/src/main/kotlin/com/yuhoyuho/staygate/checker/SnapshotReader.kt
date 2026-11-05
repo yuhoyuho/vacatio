@@ -23,10 +23,18 @@ object SnapshotReader {
     fun <T> read(client: MongoClient, databaseName: String, block: (SnapshotContext) -> T): T =
         client.startSession().use { session ->
             session.startTransaction(options)
-            try {
+            val result = try {
                 block(SnapshotContext(client.getDatabase(databaseName), session))
-            } finally {
-                if (session.hasActiveTransaction()) session.abortTransaction()
+            } catch (e: Throwable) {
+                // abort 실패가 원래 원인(검사 실패)을 덮지 않게 suppressed로만 붙인다.
+                runCatching { abortIfActive(session) }.exceptionOrNull()?.let(e::addSuppressed)
+                throw e
             }
+            abortIfActive(session)
+            result
         }
+
+    private fun abortIfActive(session: ClientSession) {
+        if (session.hasActiveTransaction()) session.abortTransaction()
+    }
 }
