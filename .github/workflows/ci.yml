@@ -12,9 +12,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 러너를 ubuntu-24.04로 고정한다 (ubuntu-latest = 26.04는 금지).
+# Mongo 8.x는 커널 6.19+에서 시작을 거부하고(SERVER-121912), 수정 커널(7.0.14+) 예외 판정이
+# Ubuntu 커널 버전 문자열(7.0.0-xxxx)을 인식하지 못한다(SERVER-136848, 미해결). → TS-7
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -40,7 +43,7 @@ jobs:
 
   # 로컬 인프라(infra/) 검증: 설정 구문 + 실제 기동 시 Mongo replica set 초기화.
   infra:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
