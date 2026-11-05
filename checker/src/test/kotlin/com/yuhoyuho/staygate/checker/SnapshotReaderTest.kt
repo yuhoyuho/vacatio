@@ -23,7 +23,7 @@ class SnapshotReaderTest {
         // Testcontainers 2.x는 replica set이 기본값이 아니다 → withReplicaSet() 필수 (트랜잭션 전제).
         @Container
         @JvmStatic
-        val mongo: MongoDBContainer = MongoDBContainer("mongo:8.0.34").withReplicaSet()
+        val mongo: MongoDBContainer = MongoDBContainer("mongo:7.0.45").withReplicaSet()
 
         private lateinit var client: MongoClient
         private const val DB = "staygate"

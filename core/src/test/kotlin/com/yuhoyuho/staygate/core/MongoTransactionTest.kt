@@ -32,7 +32,7 @@ class MongoTransactionTest(
         @Container
         @ServiceConnection
         @JvmStatic
-        val mongo: MongoDBContainer = MongoDBContainer("mongo:8.0.34").withReplicaSet()
+        val mongo: MongoDBContainer = MongoDBContainer("mongo:7.0.45").withReplicaSet()
 
         private const val COLLECTION = "tx_smoke"
     }

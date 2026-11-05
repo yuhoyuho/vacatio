@@ -12,9 +12,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 러너를 ubuntu-24.04로 고정한다 (ubuntu-latest = 26.04는 금지).
-# Mongo 8.x는 커널 6.19+에서 시작을 거부하고(SERVER-121912), 수정 커널(7.0.14+) 예외 판정이
-# Ubuntu 커널 버전 문자열(7.0.0-xxxx)을 인식하지 못한다(SERVER-136848, 미해결). → TS-7
+# 러너 이미지도 고정한다(latest 금지). 24.04·26.04 러너 모두 커널 7.0이라
+# Mongo 8.x는 시작을 거부한다 → compose·Testcontainers는 Mongo 7.0을 쓴다 (ADR 0006, TS-7).
 jobs:
   build:
     runs-on: ubuntu-24.04

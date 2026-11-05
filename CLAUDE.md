@@ -3,7 +3,7 @@
 멀티채널 재고·출입권한 정합성 엔진. 기획 기준 문서는 `docs/PLAN.md`(v3.1 확정)이다.
 
 ## 스택
-Kotlin 2.3.21 · JDK 21 · Spring Boot 4.1.2 (MVC, 동기) · MongoDB(단일 노드 replica set) · Redis · Gradle 9.8.2(Kotlin DSL) · JUnit5/AssertJ/MockK/Testcontainers
+Kotlin 2.3.21 · JDK 21 · Spring Boot 4.1.2 (MVC, 동기) · MongoDB 7.0(단일 노드 replica set — 8.x는 커널 7.0 비호환, ADR 0006) · Redis · Gradle 9.8.2(Kotlin DSL) · JUnit5/AssertJ/MockK/Testcontainers
 
 ## 모듈
 | 모듈 | 역할 | 포트 |
