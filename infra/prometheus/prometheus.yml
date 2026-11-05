@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # 앱은 호스트에서 bootRun으로 실행한다 → 컨테이너에서 host.docker.internal로 접근.
+  # (Linux는 docker-compose.yml의 extra_hosts: host-gateway로 같은 이름을 쓴다)
+  # application 라벨은 각 앱이 Micrometer 공통 태그로 직접 붙인다.
+  - job_name: staygate
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+        labels: { module: core }
+      - targets: ["host.docker.internal:8081"]
+        labels: { module: channel-simulator }
+      - targets: ["host.docker.internal:8082"]
+        labels: { module: doorlock-simulator }

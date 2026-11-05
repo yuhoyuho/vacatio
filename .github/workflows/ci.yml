@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# 러너 이미지도 고정한다(latest 금지). 24.04·26.04 러너 모두 커널 7.0이라
+# Mongo 8.x는 시작을 거부한다 → compose·Testcontainers는 Mongo 7.0을 쓴다 (ADR 0006, TS-7).
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: corretto
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      # ubuntu 러너에는 Docker가 있으므로 Testcontainers 테스트도 여기서 실행된다.
+      - name: Build and test
+        run: ./gradlew build --console=plain
+
+      # Testcontainers 테스트는 Docker가 없으면 건너뛴다(disabledWithoutDocker).
+      # CI에서 건너뛰면 "통과"로 보이므로, 테스트 수를 출력하고 skipped가 1건이라도 있으면 실패시킨다.
+      - name: Test summary (CI에서는 skipped 0건이어야 한다)
+        if: always()
+        run: |
+          total=0; skipped=0; failed=0
+          for f in */build/test-results/test/*.xml; do
+            line=$(grep -m1 -o '<testsuite [^>]*>' "$f")
+            name=$(echo "$line" | grep -o 'name="[^"]*"' | head -1 | cut -d'"' -f2)
+            t=$(echo "$line" | grep -o ' tests="[0-9]*"' | grep -o '[0-9]*')
+            s=$(echo "$line" | grep -o 'skipped="[0-9]*"' | grep -o '[0-9]*')
+            x=$(echo "$line" | grep -o 'failures="[0-9]*"' | grep -o '[0-9]*')
+            e=$(echo "$line" | grep -o 'errors="[0-9]*"' | grep -o '[0-9]*')
+            echo "$name: tests=$t skipped=$s failures=$x errors=$e"
+            total=$((total+t)); skipped=$((skipped+s)); failed=$((failed+x+e))
+          done
+          echo "TOTAL tests=$total skipped=$skipped failed=$failed" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$total" -gt 0 ] && [ "$skipped" -eq 0 ] && [ "$failed" -eq 0 ]
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: "**/build/reports/tests/"
+          retention-days: 7
+
+  # 로컬 인프라(infra/) 검증: 설정 구문 + 실제 기동 시 Mongo replica set 초기화.
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Validate compose file
+        run: docker compose -f infra/docker-compose.yml config --quiet
+
+      - name: Validate Prometheus config (promtool, compose와 같은 이미지 태그)
+        run: |
+          image=$(docker compose -f infra/docker-compose.yml config --images | grep prom/prometheus)
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/infra/prometheus:/etc/prometheus:ro" \
+            "$image" check config /etc/prometheus/prometheus.yml
+
+      - name: Start stack and wait for health checks
+        run: docker compose -f infra/docker-compose.yml up -d --wait --wait-timeout 180
+
+      - name: Mongo replica set is initialized and primary
+        run: |
+          docker compose -f infra/docker-compose.yml exec -T mongo \
+            mongosh --quiet --eval 'const h = db.hello(); if (h.setName !== "rs0" || !h.isWritablePrimary) { printjson(h); quit(1) }; print("rs0 primary ok")'
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: corretto
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      # 호스트(러너)에서 compose의 Mongo에 접속해 스냅샷 읽기까지 수행 → 종료 코드 0이어야 한다.
+      - name: Consistency checker against compose stack
+        run: scripts/check.sh
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose -f infra/docker-compose.yml logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f infra/docker-compose.yml down -v
