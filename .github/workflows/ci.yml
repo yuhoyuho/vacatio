@@ -49,7 +49,7 @@ jobs:
             total=$((total+t)); skipped=$((skipped+s)); failed=$((failed+x+e))
           done
           echo "TOTAL tests=$total skipped=$skipped failed=$failed" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ "$total" -gt 0 ] && [ "$skipped" -eq 0 ]
+          [ "$total" -gt 0 ] && [ "$skipped" -eq 0 ] && [ "$failed" -eq 0 ]
 
       - name: Upload test reports
         if: failure()
