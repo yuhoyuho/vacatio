@@ -1,6 +1,7 @@
 # StayGate 로컬 인프라. 앱(core·시뮬레이터)은 호스트에서 bootRun으로 실행한다.
 #   docker compose -f infra/docker-compose.yml up -d
-# 이미지 태그는 고정한다(latest 금지). Testcontainers 테스트도 같은 Mongo 태그를 쓴다.
+# 이미지 태그는 고정한다(latest 금지). Mongo 태그는 이 파일이 유일한 출처이고 Gradle이 읽어
+# Testcontainers 테스트에 넘긴다(ADR 0006). 포트는 127.0.0.1에만 연다(인증 없는 로컬 전용).
 name: staygate
 
 services:
@@ -9,7 +10,7 @@ services:
     # 멀티 도큐먼트 트랜잭션은 replica set이 필요하다 → 단일 노드 replica set(rs0).
     command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo-data:/data/db
     # 최초 기동 시 replica set을 초기화한다. 멤버 호스트를 localhost:27017로 두어
@@ -30,7 +31,7 @@ services:
   redis:
     image: redis:8.8.4
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -43,7 +44,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=7d
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
@@ -54,7 +55,7 @@ services:
   grafana:
     image: grafana/grafana:13.2.5
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin # 로컬 전용
