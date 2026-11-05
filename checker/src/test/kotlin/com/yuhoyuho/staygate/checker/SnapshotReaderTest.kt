@@ -21,9 +21,12 @@ class SnapshotReaderTest {
 
     companion object {
         // Testcontainers 2.x는 replica set이 기본값이 아니다 → withReplicaSet() 필수 (트랜잭션 전제).
+        // 이미지 태그는 Gradle이 infra/docker-compose.yml에서 읽어 넘긴다 (유일한 출처, ADR 0006).
         @Container
         @JvmStatic
-        val mongo: MongoDBContainer = MongoDBContainer("mongo:7.0.45").withReplicaSet()
+        val mongo: MongoDBContainer = MongoDBContainer(
+            System.getProperty("staygate.mongo.image") ?: error("staygate.mongo.image 시스템 속성이 없습니다 (Gradle로 실행)"),
+        ).withReplicaSet()
 
         private lateinit var client: MongoClient
         private const val DB = "staygate"
