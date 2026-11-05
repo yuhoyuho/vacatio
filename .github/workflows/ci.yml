@@ -32,6 +32,25 @@ jobs:
       - name: Build and test
         run: ./gradlew build --console=plain
 
+      # Testcontainers 테스트는 Docker가 없으면 건너뛴다(disabledWithoutDocker).
+      # CI에서 건너뛰면 "통과"로 보이므로, 테스트 수를 출력하고 skipped가 1건이라도 있으면 실패시킨다.
+      - name: Test summary (CI에서는 skipped 0건이어야 한다)
+        if: always()
+        run: |
+          total=0; skipped=0; failed=0
+          for f in */build/test-results/test/*.xml; do
+            line=$(grep -m1 -o '<testsuite [^>]*>' "$f")
+            name=$(echo "$line" | grep -o 'name="[^"]*"' | head -1 | cut -d'"' -f2)
+            t=$(echo "$line" | grep -o ' tests="[0-9]*"' | grep -o '[0-9]*')
+            s=$(echo "$line" | grep -o 'skipped="[0-9]*"' | grep -o '[0-9]*')
+            x=$(echo "$line" | grep -o 'failures="[0-9]*"' | grep -o '[0-9]*')
+            e=$(echo "$line" | grep -o 'errors="[0-9]*"' | grep -o '[0-9]*')
+            echo "$name: tests=$t skipped=$s failures=$x errors=$e"
+            total=$((total+t)); skipped=$((skipped+s)); failed=$((failed+x+e))
+          done
+          echo "TOTAL tests=$total skipped=$skipped failed=$failed" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$total" -gt 0 ] && [ "$skipped" -eq 0 ]
+
       - name: Upload test reports
         if: failure()
         uses: actions/upload-artifact@v4
