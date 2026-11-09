@@ -9,7 +9,23 @@ import org.springframework.data.mongodb.MongoDatabaseFactory
 
 class RetryingCommitTransactionManagerTest {
 
-    private val manager = RetryingCommitTransactionManager(mockk<MongoDatabaseFactory>(relaxed = true), maxCommitRetries = 3)
+    private val sleeps = mutableListOf<java.time.Duration>()
+    private val manager = RetryingCommitTransactionManager(
+        mockk<MongoDatabaseFactory>(relaxed = true),
+        maxCommitRetries = 3,
+        backoff = java.time.Duration.ofMillis(50),
+        sleeper = { sleeps += it },
+    )
+
+    @Test
+    fun `커밋 재시도 사이에 점점 길게 기다려 짧은 장애를 넘긴다`() {
+        // 코드 리뷰 #7: 백오프 없이 바로 재시도하면 primary 교체 같은 짧은 장애에 3회를 순식간에 다 쓴다
+        var commits = 0
+
+        manager.commitWithRetry { if (++commits < 4) throw unknownCommitResult() }
+
+        assertThat(sleeps).containsExactly(java.time.Duration.ofMillis(50), java.time.Duration.ofMillis(100), java.time.Duration.ofMillis(200))
+    }
 
     private fun unknownCommitResult() =
         MongoException(50, "timeout").apply { addLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL) }
