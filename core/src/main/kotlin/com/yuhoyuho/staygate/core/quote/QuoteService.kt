@@ -44,15 +44,15 @@ class RateOperations(private val mongoTemplate: MongoTemplate, private val clock
     fun seed(roomTypeId: String, date: LocalDate, price: Long, version: Int = 1, effectiveFrom: Instant = Instant.EPOCH): RateVersion =
         mongoTemplate.insert(RateVersion(roomTypeId = roomTypeId, date = StayDates.key(date), price = price, version = version, effectiveFrom = effectiveFrom))
 
-    /** 적용이 시작된(`effectiveFrom <= now`) 버전 중 가장 높은 버전. */
-    fun current(roomTypeId: String, date: LocalDate): RateVersion? = mongoTemplate.findOne(
+    /** 날짜마다 적용이 시작된(`effectiveFrom <= now`) 버전 중 가장 높은 버전. 숙박일 수와 관계없이 쿼리 한 번. 없는 날짜는 빠진다. */
+    fun current(roomTypeId: String, dates: List<LocalDate>): Map<LocalDate, RateVersion> = mongoTemplate.find(
         Query(
             Criteria.where("roomTypeId").`is`(roomTypeId)
-                .and("date").`is`(StayDates.key(date))
+                .and("date").`in`(dates.map(StayDates::key))
                 .and("effectiveFrom").lte(clock.instant()),
-        ).with(Sort.by(Sort.Direction.DESC, "version")).limit(1),
+        ).with(Sort.by(Sort.Direction.DESC, "version")),
         RateVersion::class.java,
-    )
+    ).groupBy { StayDates.parse(it.date) }.mapValues { (_, versions) -> versions.first() }
 }
 
 data class QuoteRequest(
@@ -78,8 +78,10 @@ class QuoteService(
             throw StayGateException(ErrorCode.INVALID_REQUEST, "체크아웃은 체크인보다 늦어야 합니다")
         }
 
-        val nightlyPrices = StayDates.nights(request.checkIn, request.checkOut).map { night ->
-            val rate = rates.current(request.roomTypeId, night)
+        val nights = StayDates.nights(request.checkIn, request.checkOut)
+        val current = rates.current(request.roomTypeId, nights)
+        val nightlyPrices = nights.map { night ->
+            val rate = current[night]
                 ?: throw StayGateException(ErrorCode.RATE_NOT_FOUND, "요금이 없습니다 roomTypeId=${request.roomTypeId} date=$night")
             NightlyPrice(rate.date, rate.price, rate.id!!)
         }
