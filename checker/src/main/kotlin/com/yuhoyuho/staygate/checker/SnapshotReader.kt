@@ -5,8 +5,15 @@ import com.mongodb.TransactionOptions
 import com.mongodb.client.ClientSession
 import com.mongodb.client.MongoClient
 import com.mongodb.client.MongoDatabase
+import org.bson.Document
 
-class SnapshotContext(val database: MongoDatabase, val session: ClientSession)
+/** 같은 스냅샷 안의 읽기. 여러 검사가 같은 컬렉션을 쓰므로 컬렉션마다 한 번만 읽는다. */
+class SnapshotContext(val database: MongoDatabase, val session: ClientSession) {
+    private val cache = mutableMapOf<String, List<Document>>()
+
+    fun documents(collection: String): List<Document> =
+        cache.getOrPut(collection) { database.getCollection(collection).find(session).into(mutableListOf()) }
+}
 
 /**
  * PLAN 7절 "실행 중 검사": readConcern `snapshot` 읽기 전용 트랜잭션.

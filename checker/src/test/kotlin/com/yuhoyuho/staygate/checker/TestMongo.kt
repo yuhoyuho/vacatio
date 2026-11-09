@@ -1,0 +1,85 @@
+package com.yuhoyuho.staygate.checker
+
+import com.mongodb.client.MongoClient
+import com.mongodb.client.MongoClients
+import com.mongodb.client.MongoDatabase
+import org.bson.Document
+import org.testcontainers.mongodb.MongoDBContainer
+
+/**
+ * 검사기 테스트들이 함께 쓰는 Mongo(단일 노드 replica set). 처음 쓸 때 한 번만 띄운다.
+ * 테스트 클래스는 `@Testcontainers(disabledWithoutDocker = true)`를 붙여 Docker가 없으면 건너뛴다(CI는 skip 0 강제).
+ */
+object TestMongo {
+    const val DB = "staygate"
+
+    val container: MongoDBContainer by lazy {
+        MongoDBContainer(System.getProperty("staygate.mongo.image") ?: error("staygate.mongo.image 시스템 속성이 없습니다 (Gradle로 실행)"))
+            .withReplicaSet()
+            .apply { start() }
+    }
+
+    val uri: String get() = container.getReplicaSetUrl(DB)
+
+    val client: MongoClient by lazy { MongoClients.create(uri) }
+
+    val database: MongoDatabase get() = client.getDatabase(DB)
+
+    fun reset() {
+        listOf("inventory_days", "inventory_ledger", "reservations").forEach { name ->
+            database.getCollection(name).drop()
+            database.createCollection(name)
+        }
+    }
+}
+
+/**
+ * core가 쓰는 문서 모양 그대로 원시 문서를 넣는다 (core 코드를 쓰지 않는다, ADR 0005).
+ * 필드명은 구현 명세 3절의 스키마 계약을 따른다.
+ */
+class Seed(private val db: MongoDatabase = TestMongo.database) {
+
+    fun day(roomTypeId: String, date: String, total: Int, held: Int = 0, confirmed: Int = 0, version: Long = 0) = apply {
+        db.getCollection("inventory_days").insertOne(
+            Document(mapOf("propertyId" to "p1", "roomTypeId" to roomTypeId, "date" to date, "total" to total, "held" to held, "confirmed" to confirmed, "version" to version)),
+        )
+    }
+
+    fun ledger(roomTypeId: String, date: String, version: Long, reservationId: String, transition: String, heldDelta: Int, confirmedDelta: Int) = apply {
+        db.getCollection("inventory_ledger").insertOne(
+            Document(
+                mapOf(
+                    "roomTypeId" to roomTypeId, "date" to date, "version" to version, "reservationId" to reservationId,
+                    "transition" to transition, "heldDelta" to heldDelta, "confirmedDelta" to confirmedDelta,
+                ),
+            ),
+        )
+    }
+
+    fun reservation(id: String, roomTypeId: String, nights: List<String>, status: String, quantity: Int = 1) = apply {
+        db.getCollection("reservations").insertOne(
+            Document(mapOf("_id" to id, "source" to "API", "roomTypeId" to roomTypeId, "nights" to nights, "status" to status, "quantity" to quantity)),
+        )
+    }
+
+    /**
+     * 한 날짜(total)에 대해 예약 상태 목록을 받아, 앱이 실제로 남겼을 재고 카운터·원장·예약을 일관되게 만든다.
+     * 상태별 전이: HOLD=[HOLD], CONFIRMED=[HOLD,CONFIRM], EXPIRED=[HOLD,EXPIRE], CANCELLED=[HOLD,CANCEL]
+     */
+    fun consistent(roomTypeId: String, date: String, total: Int, statuses: List<String>) = apply {
+        var version = 0L
+        var held = 0
+        var confirmed = 0
+        statuses.forEachIndexed { i, status ->
+            val id = "$roomTypeId-$date-r$i"
+            reservation(id, roomTypeId, listOf(date), status)
+            ledger(roomTypeId, date, ++version, id, "HOLD", 1, 0); held++
+            when (status) {
+                "CONFIRMED" -> { ledger(roomTypeId, date, ++version, id, "CONFIRM", -1, 1); held--; confirmed++ }
+                "EXPIRED" -> { ledger(roomTypeId, date, ++version, id, "EXPIRE", -1, 0); held-- }
+                "CANCELLED" -> { ledger(roomTypeId, date, ++version, id, "CANCEL", -1, 0); held-- }
+            }
+        }
+        day(roomTypeId, date, total, held, confirmed, version)
+    }
+}

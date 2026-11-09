@@ -11,10 +11,8 @@ import kotlin.system.exitProcess
 internal const val DEFAULT_URI = "mongodb://localhost:27017/staygate?directConnection=true"
 private const val DEFAULT_DATABASE = "staygate"
 
-/**
- * 등록된 불변식. Phase 1에서 초과 확정(Σ 확정 수량 ≤ total)·재고 카운터 일치 검사를 추가한다.
- */
-internal val registeredChecks: List<Check> = emptyList()
+/** 등록된 불변식 (PLAN 7절, 구현 명세 6절). */
+internal val registeredChecks: List<Check> = phase1Checks
 
 /** 우선순위: `--uri=` 인자 > `STAYGATE_MONGO_URI` > [DEFAULT_URI] */
 internal fun resolveUri(args: Array<String>, env: Map<String, String>): String =
@@ -36,6 +34,12 @@ internal fun runChecker(uri: String, checks: List<Check>): Int = try {
     MongoClients.create(settings).use { client ->
         // 검사가 0건이면 스냅샷 트랜잭션은 서버에 아무 요청도 보내지 않는다 → 접속을 먼저 확인한다.
         client.getDatabase(database).runCommand(Document("ping", 1))
+
+        // 검사 대상이 없으면 "위반 없음"이 아니라 판정 불가다. 엉뚱한 DB(주소 불일치)를 보고 0으로 끝나는 일을 막는다.
+        if (client.getDatabase(database).getCollection(Schema.INVENTORY_DAYS).countDocuments() == 0L) {
+            System.err.println("StayGate consistency checker: ERROR 검사 대상 없음 — ${Schema.INVENTORY_DAYS}가 비어 있습니다 (DB 이름·주소를 확인하세요)")
+            return@use 2
+        }
 
         val report = SnapshotReader.read(client, database) { CheckRunner(checks).run(it) }
         report.violations.forEach { println("VIOLATION [${it.check}] ${it.key}: ${it.detail}") }
