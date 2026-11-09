@@ -20,6 +20,7 @@ import tools.jackson.databind.json.JsonMapper
 import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
+import java.util.HexFormat
 import java.util.concurrent.TimeUnit
 
 /**
@@ -32,7 +33,7 @@ object RequestHasher {
             val text = value?.toString()
             "$name:${text?.length ?: -1}:${text ?: ""};"
         }
-        return MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8)))
     }
 }
 
@@ -123,7 +124,11 @@ class IdempotencyCache(
 
     private fun count(result: String) = meterRegistry.counter("staygate.idempotency.cache", "result", result).increment()
 
-    private fun redisKey(scope: String, key: String) = "idem:$scope:$key"
+    /**
+     * 범위와 키를 해시로 묶는다. `idem:$scope:$key`처럼 이어 붙이면 구분자(`:`)가 섞인 서로 다른 (클라이언트, 키)가
+     * 같은 Redis 키가 되어 남의 응답을 받는다. 요청 해시는 클라이언트·키를 담지 않아 이를 막지 못한다.
+     */
+    internal fun redisKey(scope: String, key: String) = "idem:" + RequestHasher.hash(mapOf("scope" to scope, "key" to key))
 
     private companion object {
         val TTL: Duration = Duration.ofMinutes(5)

@@ -5,6 +5,7 @@ import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.common.tx.Sleeper
 import com.yuhoyuho.staygate.core.common.tx.TxRunner
+import com.yuhoyuho.staygate.core.common.tx.hasMongoLabel
 import com.yuhoyuho.staygate.core.idempotency.CachedResponse
 import com.yuhoyuho.staygate.core.idempotency.IdempotencyCache
 import com.yuhoyuho.staygate.core.idempotency.IdempotencyRecord
@@ -66,6 +67,9 @@ data class ReservationResponse(
     }
 }
 
+/** 같은 키의 다른 요청이 커밋 전이라 멱등 기록 삽입이 쓰기 충돌을 냈다. 이때만 재시도 소진 후 대기 조회를 한다. */
+class IdempotencyKeyInFlight(cause: Throwable) : RuntimeException("같은 Idempotency-Key 요청이 처리 중입니다", cause)
+
 /** HTTP 상태와 본문. 멱등 재전송이면 처음 응답을 그대로 돌려준다. */
 data class HoldResult(val status: HttpStatus, val body: ReservationResponse)
 
@@ -90,11 +94,11 @@ class HoldService(
     private val json: JsonMapper,
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
+    private val sleeper: Sleeper,
     @Value("\${staygate.reservation.hold-ttl:10m}") private val holdTtl: Duration,
     @Value("\${staygate.idempotency.await-committed:2s}") private val awaitCommitted: Duration,
     @Value("\${staygate.idempotency.await-poll:50ms}") private val awaitPoll: Duration,
 ) {
-    var sleeper: Sleeper = Sleeper.THREAD
 
     /** 결과마다 `staygate.hold.requests{outcome}`를 하나 올린다. 매진(sold_out)과 재시도 소진(retry_later)을 나눠 센다 (PLAN 5.1). */
     fun hold(command: HoldCommand): HoldResult = try {
@@ -114,13 +118,20 @@ class HoldService(
 
         cache.get(command.scope, command.idempotencyKey)?.let { return replay(it, requestHash) to REPLAYED }
         idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) to REPLAYED }
+        // 멱등 기록이 TTL(7일)로 사라진 재시도: 견적은 이미 만료됐고 날짜는 매진일 수 있으므로 검증보다 먼저 생성 키로 찾는다
+        reservations.findByCreationKey(command.clientId, command.idempotencyKey)?.let { found ->
+            // 예약과 멱등 기록은 함께 커밋된다. 위의 기록 조회 직후 다른 요청이 커밋했다면 기록이 이제 보인다 → 처음 응답(201)을 돌려준다
+            idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) to REPLAYED }
+            return existing(found, requestHash) to REPLAYED
+        }
 
         val (result, cached) = try {
             txRunner.run(OPERATION) { holdInTransaction(command, requestHash) }
         } catch (e: DuplicateKeyException) {
             return resolveDuplicate(command, requestHash) to REPLAYED
         } catch (e: StayGateException) {
-            if (e.code != ErrorCode.RETRY_LATER) throw e
+            // 대기 조회는 같은 키 요청끼리 부딪혔을 때만 의미가 있다. 재고 충돌로 소진된 503까지 2초씩 늦추지 않는다
+            if (e.code != ErrorCode.RETRY_LATER || e.cause !is IdempotencyKeyInFlight) throw e
             awaitCommittedRecord(command)?.let { return replayRecord(it, requestHash, cacheIt = true) to REPLAYED }
             throw e
         }
@@ -132,7 +143,13 @@ class HoldService(
 
     private fun holdInTransaction(command: HoldCommand, requestHash: String): Pair<HoldResult, CachedResponse> {
         val now = clock.nowMillis()
-        idempotency.begin(command.scope, command.idempotencyKey, requestHash, now)
+        try {
+            idempotency.begin(command.scope, command.idempotencyKey, requestHash, now)
+        } catch (e: RuntimeException) {
+            // 같은 키의 다른 요청이 아직 커밋 전이다 (WriteConflict). 라벨은 cause로 남아 TxRunner가 그대로 재시도한다
+            if (e.hasMongoLabel(TxRunner.TRANSIENT_TRANSACTION_ERROR)) throw IdempotencyKeyInFlight(e)
+            throw e
+        }
 
         val quote = quotes.find(command.quoteId)
             ?: throw StayGateException(ErrorCode.QUOTE_NOT_FOUND, "견적이 없습니다 quoteId=${command.quoteId}")
@@ -182,8 +199,13 @@ class HoldService(
         idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) }
         val existing = reservations.findByCreationKey(command.clientId, command.idempotencyKey)
             ?: throw StayGateException(ErrorCode.RETRY_LATER, "중복 요청을 확인하지 못했습니다. 잠시 후 다시 시도하세요")
-        if (existing.creationRequestHash != requestHash) throw keyReused()
-        return HoldResult(HttpStatus.OK, ReservationResponse.of(existing))
+        return existing(existing, requestHash)
+    }
+
+    /** 생성 키로 찾은 기존 예약. 처음 응답은 남아 있지 않으므로 200 + 현재 상태를 돌려준다 (API 문서에 7일 보장으로 명시). */
+    private fun existing(reservation: Reservation, requestHash: String): HoldResult {
+        if (reservation.creationRequestHash != requestHash) throw keyReused()
+        return HoldResult(HttpStatus.OK, ReservationResponse.of(reservation))
     }
 
     /** 같은 키의 다른 요청이 커밋되기를 잠깐 기다린다. IN_PROGRESS 기록 없이 "나머지는 같은 결과"를 지키기 위해서다. */

@@ -25,6 +25,7 @@ class HoldIdempotencyTest(
     @Autowired private val holds: HoldService,
     @Autowired private val inventory: InventoryOperations,
     @Autowired private val redis: StringRedisTemplate,
+    @Autowired private val cache: com.yuhoyuho.staygate.core.idempotency.IdempotencyCache,
     @Autowired private val fx: Fixtures,
 ) : IntegrationTestBase() {
 
@@ -82,7 +83,7 @@ class HoldIdempotencyTest(
     fun `성공 응답은 Redis에 짧게 캐시된다`() {
         hold()
 
-        val key = "idem:hold:c1:k1"
+        val key = cache.redisKey("hold:c1", "k1")
         assertThat(redis.hasKey(key)).isTrue()
         assertThat(redis.getExpire(key)).isBetween(1L, 300L)
     }
@@ -99,6 +100,35 @@ class HoldIdempotencyTest(
         assertThat(again.body.reservationId).isEqualTo(first.body.reservationId)
         assertThat(fx.reservations()).hasSize(1)
         assertThat(fx.day(roomType, checkIn).held).isEqualTo(1)
+    }
+
+    @Test
+    fun `멱등 기록이 지워지고 견적이 만료된 뒤에도 같은 요청은 기존 예약을 돌려준다`() {
+        // 코드 리뷰 #3: 생성 키 조회가 견적 검증보다 먼저여야 한다 (7일 뒤 재시도는 견적이 항상 만료돼 있다)
+        val first = hold()
+        deleteIdempotencyRecords()
+        flushRedis()
+        clock.advance(java.time.Duration.ofDays(8))
+
+        val again = hold()
+
+        assertThat(again.status).isEqualTo(HttpStatus.OK)
+        assertThat(again.body.reservationId).isEqualTo(first.body.reservationId)
+        assertThat(fx.reservations()).hasSize(1)
+    }
+
+    @Test
+    fun `멱등 기록이 지워진 뒤 날짜가 매진이어도 같은 요청은 기존 예약을 돌려준다`() {
+        fx.room("single", checkIn, days = 1, total = 1)
+        val singleQuote = fx.quote("single", checkIn, checkIn.plusDays(1)).quoteId
+        val first = hold(key = "only", quote = singleQuote) // 이 예약으로 매진
+        deleteIdempotencyRecords()
+        flushRedis()
+
+        val again = hold(key = "only", quote = singleQuote)
+
+        assertThat(again.body.reservationId).isEqualTo(first.body.reservationId)
+        assertThat(fx.day("single", checkIn).held).isEqualTo(1)
     }
 
     @Test

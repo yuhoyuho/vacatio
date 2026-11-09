@@ -97,17 +97,19 @@ class HoldAtomicityTest(
     fun `재고 차감 뒤 단계에서 실패하면 예약·재고·원장·Outbox 모두 남지 않는다`() {
         fx.room(roomType, checkIn, days = 3, total = 5)
         val quote = fx.quote(roomType, checkIn, checkOut)
-        // 같은 생성 키를 가진 예약을 미리 넣어 두면 재고 차감 뒤 예약 삽입에서 중복 키로 실패한다
-        val reservations = mongoTemplate.getCollection("reservations")
-        reservations.insertOne(Document(mapOf("_id" to "existing", "source" to "API", "clientId" to "c1", "creationKey" to "k1")))
+        // 마지막 날의 원장 version 1을 미리 넣어 두면, 앞의 이틀을 차감한 뒤 마지막 날 원장 기록에서 중복 키로 실패한다
+        mongoTemplate.getCollection("inventory_ledger").insertOne(
+            Document(mapOf("roomTypeId" to roomType, "date" to "2026-12-26", "version" to 1L, "reservationId" to "planted")),
+        )
 
         assertThatThrownBy { holds.hold(command(quote.quoteId, key = "k1")) }
 
         fx.dates(checkIn, checkOut).forEach { date ->
             assertThat(fx.day(roomType, LocalDate.parse(date))).extracting("held", "version").containsExactly(0, 0L)
         }
-        assertThat(fx.ledger(roomType)).isEmpty()
+        assertThat(mongoTemplate.getCollection("inventory_ledger").countDocuments()).isEqualTo(1) // 심어 둔 1건만
         assertThat(fx.outbox()).isEmpty()
-        assertThat(reservations.countDocuments()).isEqualTo(1)
+        assertThat(fx.reservations()).isEmpty()
+        assertThat(mongoTemplate.getCollection("idempotency_records").countDocuments()).isZero()
     }
 }
