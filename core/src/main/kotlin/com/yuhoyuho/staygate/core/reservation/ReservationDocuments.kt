@@ -16,13 +16,14 @@ import java.time.Instant
 /**
  * 예약 상태 (PLAN 5.2). Phase 1은 HOLD·CONFIRMED·EXPIRED·CANCELLED만 만든다.
  * 불변식: [holdsInventory]인 상태만 재고(held·confirmed)에 반영된다.
+ * CHECKED_OUT도 재고에 남는다 — 체크아웃은 재고를 돌려주지 않는다(지난 숙박일도 판매된 날, ADR 0007-9).
  */
 enum class ReservationStatus(val holdsInventory: Boolean) {
     HOLD(true),
     CONFIRMED(true),
     ASSIGNED(true),
     CHECKED_IN(true),
-    CHECKED_OUT(false),
+    CHECKED_OUT(true),
     EXPIRED(false),
     CANCELLED(false),
 

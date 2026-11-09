@@ -11,8 +11,11 @@ internal object Schema {
     const val INVENTORY_LEDGER = "inventory_ledger"
     const val RESERVATIONS = "reservations"
 
-    /** 재고를 확정 수량으로 잡고 있는 상태 (PLAN 7절 초과 확정 정의) */
-    val CONFIRMED_LIKE = setOf("CONFIRMED", "ASSIGNED", "CHECKED_IN")
+    /**
+     * 재고를 확정 수량으로 잡고 있는 상태 (PLAN 7절 초과 확정 정의 + CHECKED_OUT).
+     * 체크아웃은 재고를 돌려주지 않는다 — 지난 숙박일도 판매된 날이다 (ADR 0007-9, 코드 리뷰 #6).
+     */
+    val CONFIRMED_LIKE = setOf("CONFIRMED", "ASSIGNED", "CHECKED_IN", "CHECKED_OUT")
 }
 
 private data class Day(val roomTypeId: String, val date: String, val total: Long, val held: Long, val confirmed: Long, val version: Long) {

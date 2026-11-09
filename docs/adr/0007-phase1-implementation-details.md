@@ -22,6 +22,8 @@ PLAN.md는 Phase 1의 규칙(여러 날짜 원자적 HOLD, 영속 멱등성, 재
 6. **동시성 테스트는 마지막에 독립 검사기를 같은 DB에 돌린다.** `core`의 테스트가 `testImplementation(project(":checker"))`로 검사기를 쓴다. 의존 방향이 core 테스트 → checker라 checker는 여전히 core를 모른다(ADR 0005 유지).
 7. **HOLD 만료 시간은 기본 10분**(`staygate.reservation.hold-ttl`)이다. 전량 판매 실험에서는 실험 시간보다 길게 설정한다.
 8. **트랜잭션 재시도는 직접 구현한다.** `TxRunner`가 `TransactionTemplate` 전체를 감싸 `TransientTransactionError` 라벨이면 최대 3회 재시도(지수 백오프 + full jitter, 상한 200ms)하고, 소진하면 503이다. `UnknownTransactionCommitResult`는 `MongoTransactionManager.doCommit`을 재정의해 커밋만 최대 3회 재시도한다.
+9. **체크아웃(CHECKED_OUT)은 재고를 돌려주지 않는다** (코드 리뷰에서 추가). 지난 숙박일도 판매된 날이므로 `confirmed`에 남고, 검사기는 CHECKED_OUT을 확정 계열로 집계한다. PLAN 5.2의 "재고를 확보한 상태" 목록에 CHECKED_OUT을 더한 것이다.
+10. **멱등 기록이 TTL(7일)로 사라진 뒤의 재시도**는 견적·재고 검증보다 먼저 생성 키로 기존 예약을 찾아 **200 + 현재 상태**를 돌려준다 (처음 응답 본문은 7일까지만 보장, API 문서에 명시). 같은 키에 다른 내용이면 422.
 
 ## 대안과 기각 이유
 | 대안 | 기각 이유 |

@@ -46,6 +46,17 @@ class InventoryChecksTest {
     }
 
     @Test
+    fun `체크아웃한 예약은 재고를 돌려주지 않으므로 확정 계열로 집계한다`() {
+        // 코드 리뷰 #6: 묵은 숙박일도 판매된 날이다. CHECKED_OUT을 "원장 없어야 함"으로 보면 정상 데이터를 위반으로 판정한다
+        seed.reservation("r1", "deluxe", listOf("2026-12-24"), "CHECKED_OUT")
+            .ledger("deluxe", "2026-12-24", 1, "r1", "HOLD", 1, 0)
+            .ledger("deluxe", "2026-12-24", 2, "r1", "CONFIRM", -1, 1)
+            .day("deluxe", "2026-12-24", total = 1, confirmed = 1, version = 2)
+
+        assertThat(run().violations).isEmpty()
+    }
+
+    @Test
     fun `확정 계열 예약 수량이 총재고를 넘으면 초과 확정이다`() {
         seed.day("deluxe", "2026-12-24", total = 1, confirmed = 1)
             .reservation("r1", "deluxe", listOf("2026-12-24"), "CONFIRMED")
