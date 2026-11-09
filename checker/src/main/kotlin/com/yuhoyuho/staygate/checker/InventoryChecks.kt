@@ -173,5 +173,5 @@ internal object LedgerReservationCheck : Check {
     }
 }
 
-/** Phase 1 검사 목록 (실행 순서 = 보고 순서). */
-internal val phase1Checks: List<Check> = listOf(OverConfirmCheck, CounterRangeCheck, CounterMatchCheck, LedgerReplayCheck, LedgerReservationCheck)
+/** Phase 1 검사 목록 (실행 순서 = 보고 순서). core 동시성 테스트도 마지막 판정에 쓴다 (ADR 0007-6) → public. */
+val phase1Checks: List<Check> = listOf(OverConfirmCheck, CounterRangeCheck, CounterMatchCheck, LedgerReplayCheck, LedgerReservationCheck)

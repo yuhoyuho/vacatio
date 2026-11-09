@@ -14,4 +14,6 @@ dependencies {
     testImplementation(libs.spring.boot.testcontainers)
     testImplementation(libs.testcontainers.junit.jupiter)
     testImplementation(libs.testcontainers.mongodb)
+    // 동시성 테스트의 최종 판정을 독립 검사기로 한다. 방향이 core 테스트 → checker라 checker의 독립성은 유지된다 (ADR 0007-6)
+    testImplementation(project(":checker"))
 }
