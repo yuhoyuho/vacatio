@@ -22,5 +22,13 @@ if (-not (Test-Path (Join-Path $jdk "bin\java.exe"))) { Fail "JDK 21 not found a
 & (Join-Path $root "gradlew.bat") -p $root -q :checker:installDist
 if ($LASTEXITCODE -ne 0) { Fail "build failed (:checker:installDist)" }
 
-& (Join-Path $root "checker\build\install\checker\bin\checker.bat") @args
-exit $LASTEXITCODE
+# The checker prints UTF-8 (Korean violation details); make the console decode it as UTF-8.
+$previousEncoding = [Console]::OutputEncoding
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try {
+    & (Join-Path $root "checker\build\install\checker\bin\checker.bat") @args
+    $code = $LASTEXITCODE
+} finally {
+    [Console]::OutputEncoding = $previousEncoding
+}
+exit $code
