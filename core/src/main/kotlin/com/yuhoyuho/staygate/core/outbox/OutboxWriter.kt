@@ -1,0 +1,64 @@
+package com.yuhoyuho.staygate.core.outbox
+
+import com.mongodb.client.model.IndexModel
+import com.mongodb.client.model.IndexOptions
+import com.mongodb.client.model.Indexes
+import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.data.annotation.Id
+import org.springframework.data.mongodb.core.MongoTemplate
+import org.springframework.data.mongodb.core.mapping.Document
+import org.springframework.stereotype.Component
+import java.time.Instant
+import java.util.UUID
+
+enum class AggregateType { RESERVATION, INVENTORY }
+
+/**
+ * Transactional Outbox 기록 (ADR 0003). 리소스 키와 버전만 남긴다.
+ * 내용(payload)은 Phase 2 워커가 보내기 직전에 리소스의 최신 상태를 다시 읽어 만든다 (상태 기반 전송).
+ * - RESERVATION: aggregateKey = reservationId, aggregateVersion = Reservation.version
+ * - INVENTORY: aggregateKey = "roomTypeId:date", aggregateVersion = InventoryDay.version
+ */
+@Document(OutboxEvent.COLLECTION)
+data class OutboxEvent(
+    @Id val eventId: String,
+    val aggregateType: AggregateType,
+    val aggregateKey: String,
+    val aggregateVersion: Long,
+    val type: String,
+    val occurredAt: Instant,
+) {
+    companion object {
+        const val COLLECTION = "outbox_events"
+    }
+}
+
+@Configuration(proxyBeanMethods = false)
+class OutboxSchema {
+    @Bean
+    fun outboxEventsSpec() = CollectionSpec(
+        OutboxEvent.COLLECTION,
+        listOf(IndexModel(Indexes.ascending("occurredAt"), IndexOptions().name("occurred_at"))),
+    )
+}
+
+/** 도메인 변경과 같은 트랜잭션 안에서만 부른다. 트랜잭션이 롤백되면 이벤트도 사라진다. */
+@Component
+class OutboxWriter(private val mongoTemplate: MongoTemplate) {
+
+    fun reservation(reservationId: String, version: Long, type: String, at: Instant) =
+        write(AggregateType.RESERVATION, reservationId, version, type, at)
+
+    fun inventory(roomTypeId: String, date: String, version: Long, at: Instant) =
+        write(AggregateType.INVENTORY, "$roomTypeId:$date", version, INVENTORY_CHANGED, at)
+
+    private fun write(type: AggregateType, key: String, version: Long, eventType: String, at: Instant) {
+        mongoTemplate.insert(OutboxEvent(UUID.randomUUID().toString(), type, key, version, eventType, at))
+    }
+
+    companion object {
+        const val INVENTORY_CHANGED = "INVENTORY_CHANGED"
+    }
+}

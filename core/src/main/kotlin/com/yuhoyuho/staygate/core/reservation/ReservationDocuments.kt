@@ -1,0 +1,99 @@
+package com.yuhoyuho.staygate.core.reservation
+
+import com.mongodb.client.model.IndexModel
+import com.mongodb.client.model.IndexOptions
+import com.mongodb.client.model.Indexes
+import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
+import com.yuhoyuho.staygate.core.quote.NightlyPrice
+import org.springframework.context.annotation.Bean
+import org.springframework.context.annotation.Configuration
+import org.springframework.data.annotation.Id
+import org.springframework.data.mongodb.core.MongoTemplate
+import org.springframework.data.mongodb.core.mapping.Document
+import org.springframework.stereotype.Component
+import java.time.Instant
+
+/**
+ * 예약 상태 (PLAN 5.2). Phase 1은 HOLD·CONFIRMED·EXPIRED·CANCELLED만 만든다.
+ * 불변식: [holdsInventory]인 상태만 재고(held·confirmed)에 반영된다.
+ */
+enum class ReservationStatus(val holdsInventory: Boolean) {
+    HOLD(true),
+    CONFIRMED(true),
+    ASSIGNED(true),
+    CHECKED_IN(true),
+    CHECKED_OUT(false),
+    EXPIRED(false),
+    CANCELLED(false),
+
+    // 모델 B (Phase 3)
+    RECEIVED(false),
+    PENDING_REVIEW(false),
+    REJECTING(false),
+    REJECTED(false),
+}
+
+/** 생성 출처. 출처별 partial unique 인덱스가 중복 생성을 영구히 막는다 (PLAN 5.3). */
+enum class ReservationSource { API, CHANNEL }
+
+data class PriceSnapshot(val nightlyPrices: List<NightlyPrice>, val total: Long, val rateVersionIds: List<String>)
+
+/**
+ * 예약. 필드명은 독립 검사기와의 스키마 계약이다 (구현 명세 3절).
+ * - API 예약: clientId + creationKey(= Idempotency-Key)가 영구 생성 키, creationRequestHash로 내용 비교
+ * - 채널 예약(Phase 2~): channel + externalReservationId가 영구 생성 키
+ * - 모든 상태 전이는 현재 상태를 조건으로 한 조건부 갱신이고 성공할 때마다 version += 1
+ */
+@Document(Reservation.COLLECTION)
+data class Reservation(
+    @Id val reservationId: String,
+    val source: ReservationSource,
+    val clientId: String? = null,
+    val creationKey: String? = null,
+    val creationRequestHash: String? = null,
+    val channel: String? = null,
+    val externalReservationId: String? = null,
+    val roomTypeId: String,
+    val checkIn: String,
+    val checkOut: String,
+    val nights: List<String>,
+    val quantity: Int,
+    val quoteId: String? = null,
+    val priceSnapshot: PriceSnapshot,
+    val status: ReservationStatus,
+    val expiresAt: Instant? = null,
+    val version: Long,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+) {
+    companion object {
+        const val COLLECTION = "reservations"
+    }
+}
+
+@Configuration(proxyBeanMethods = false)
+class ReservationSchema {
+
+    @Bean
+    fun reservationsSpec() = CollectionSpec(
+        Reservation.COLLECTION,
+        listOf(
+            // 일반 unique 복합 인덱스는 필드가 없는 문서를 null로 보고 충돌시킨다 → 출처별 partial (PLAN 5.3)
+            IndexModel(
+                Indexes.ascending("clientId", "creationKey"),
+                IndexOptions().name("api_creation_key").unique(true).partialFilterExpression(org.bson.Document("source", "API")),
+            ),
+            IndexModel(
+                Indexes.ascending("channel", "externalReservationId"),
+                IndexOptions().name("channel_external_id").unique(true).partialFilterExpression(org.bson.Document("source", "CHANNEL")),
+            ),
+            // 만료 워커: status == HOLD && expiresAt <= now (TTL 인덱스는 쓰지 않는다, PLAN 5.2)
+            IndexModel(Indexes.ascending("status", "expiresAt"), IndexOptions().name("status_expires_at")),
+        ),
+    )
+}
+
+@Component
+class ReservationStore(private val mongoTemplate: MongoTemplate) {
+    fun find(reservationId: String): Reservation? = mongoTemplate.findById(reservationId, Reservation::class.java)
+}

@@ -19,6 +19,10 @@ staygate:
     max-retries: 3
     base-backoff: 10ms
     max-backoff: 200ms
+  quote:
+    ttl: 15m # PLAN 5.6
+  reservation:
+    hold-ttl: 10m # ADR 0007-7. 전량 판매 실험에서는 실험 시간보다 길게
 
 management:
   endpoints:

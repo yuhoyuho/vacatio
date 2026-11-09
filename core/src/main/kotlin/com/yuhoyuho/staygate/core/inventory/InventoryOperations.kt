@@ -4,6 +4,7 @@ import com.mongodb.client.model.IndexModel
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
 import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
+import com.yuhoyuho.staygate.core.outbox.OutboxWriter
 import io.micrometer.core.instrument.MeterRegistry
 import org.bson.Document
 import org.slf4j.LoggerFactory
@@ -37,7 +38,7 @@ class InventorySchema {
 }
 
 /**
- * 날짜 하나의 재고 조건부 갱신 + 원장 기록 (PLAN 5.1·5.2, 구현 명세 5.2·5.3).
+ * 날짜 하나의 재고 조건부 갱신 + 원장 기록 + INVENTORY Outbox 기록 (PLAN 5.1·5.2, 구현 명세 5.2·5.3).
  * - 모든 갱신은 MongoTemplate으로 한다. `getCollection()`으로 얻은 드라이버 컬렉션은 Spring 트랜잭션 세션에 묶이지 않는다.
  * - 트랜잭션은 호출자(TxRunner)가 연다. 이 클래스는 여러 날짜를 묶지 않는다.
  */
@@ -45,6 +46,7 @@ class InventorySchema {
 class InventoryOperations(
     private val mongoTemplate: MongoTemplate,
     private val meterRegistry: MeterRegistry,
+    private val outbox: OutboxWriter,
 ) {
 
     /** 재고 시드(테스트·실험 준비용). 이미 있으면 바꾸지 않는다. version 0, 원장 없음. */
@@ -142,6 +144,8 @@ class InventoryOperations(
                 at = at,
             ),
         )
+        // 재고 값이 바뀌면 채널 재고 전송 대상이 된다 (Phase 2 워커가 (roomTypeId, date)의 최신 version으로 보낸다)
+        outbox.inventory(day.roomTypeId, day.date, day.version, at)
     }
 
     private fun key(roomTypeId: String, date: LocalDate) =

@@ -16,5 +16,5 @@ import org.testcontainers.junit.jupiter.Testcontainers
 @Retention(AnnotationRetention.RUNTIME)
 @SpringBootTest(properties = ["staygate.scheduling.enabled=false"])
 @Testcontainers(disabledWithoutDocker = true)
-@Import(TestContainersConfig::class)
+@Import(TestContainersConfig::class, Fixtures::class)
 annotation class IntegrationTest
