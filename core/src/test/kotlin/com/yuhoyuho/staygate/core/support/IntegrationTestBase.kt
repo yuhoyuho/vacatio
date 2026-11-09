@@ -23,6 +23,10 @@ abstract class IntegrationTestBase {
 
     @BeforeEach
     fun 데이터와_시계_초기화() {
+        // 문서의 시각은 고정 테스트 시계로 쓰지만 TTL은 Mongo 서버의 실제 시각으로 지운다 → 테스트 Mongo에서는 TTL 모니터를 끈다.
+        // 끄지 않으면 실제 날짜가 테스트 시계 + 7일을 지나는 순간 멱등 기록이 지워져 테스트가 시간에 따라 깨진다 (코드 리뷰 #5)
+        mongoTemplate.mongoDatabaseFactory.getMongoDatabase("admin")
+            .runCommand(Document(mapOf("setParameter" to 1, "ttlMonitorEnabled" to false)))
         mongoTemplate.collectionNames
             .filterNot { it.startsWith("system.") }
             .forEach { mongoTemplate.getCollection(it).deleteMany(Document()) }
