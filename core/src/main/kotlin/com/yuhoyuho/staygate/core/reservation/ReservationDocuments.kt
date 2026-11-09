@@ -96,4 +96,14 @@ class ReservationSchema {
 @Component
 class ReservationStore(private val mongoTemplate: MongoTemplate) {
     fun find(reservationId: String): Reservation? = mongoTemplate.findById(reservationId, Reservation::class.java)
+
+    /** API 예약의 영구 생성 키 조회. 멱등 기록이 TTL로 사라진 뒤의 중복 요청을 이걸로 해소한다 (PLAN 5.3). */
+    fun findByCreationKey(clientId: String, creationKey: String): Reservation? = mongoTemplate.findOne(
+        org.springframework.data.mongodb.core.query.Query(
+            org.springframework.data.mongodb.core.query.Criteria.where("source").`is`(ReservationSource.API)
+                .and("clientId").`is`(clientId)
+                .and("creationKey").`is`(creationKey),
+        ),
+        Reservation::class.java,
+    )
 }

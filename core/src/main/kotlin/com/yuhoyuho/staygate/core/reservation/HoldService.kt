@@ -2,16 +2,25 @@ package com.yuhoyuho.staygate.core.reservation
 
 import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
+import com.yuhoyuho.staygate.core.common.time.nowMillis
+import com.yuhoyuho.staygate.core.common.tx.Sleeper
 import com.yuhoyuho.staygate.core.common.tx.TxRunner
+import com.yuhoyuho.staygate.core.idempotency.CachedResponse
+import com.yuhoyuho.staygate.core.idempotency.IdempotencyCache
+import com.yuhoyuho.staygate.core.idempotency.IdempotencyRecord
+import com.yuhoyuho.staygate.core.idempotency.IdempotencyStore
+import com.yuhoyuho.staygate.core.idempotency.RequestHasher
 import com.yuhoyuho.staygate.core.inventory.InventoryOperations
 import com.yuhoyuho.staygate.core.inventory.StayDates
 import com.yuhoyuho.staygate.core.outbox.OutboxWriter
 import com.yuhoyuho.staygate.core.quote.Quote
 import com.yuhoyuho.staygate.core.quote.QuoteService
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
+import tools.jackson.databind.json.JsonMapper
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -27,7 +36,15 @@ data class HoldCommand(
     val checkIn: LocalDate? = null,
     val checkOut: LocalDate? = null,
     val quantity: Int? = null,
-)
+) {
+    /** 멱등 범위는 클라이언트별이다. 다른 클라이언트가 같은 키를 써도 서로 다른 요청이다. */
+    val scope: String get() = "hold:$clientId"
+
+    /** 요청 내용 해시. 클라이언트·키는 범위이므로 넣지 않는다. */
+    fun requestHash(): String = RequestHasher.hash(
+        mapOf("quoteId" to quoteId, "roomTypeId" to roomTypeId, "checkIn" to checkIn, "checkOut" to checkOut, "quantity" to quantity),
+    )
+}
 
 data class ReservationResponse(
     val reservationId: String,
@@ -48,12 +65,16 @@ data class ReservationResponse(
     }
 }
 
-/** HTTP 상태와 본문. 멱등 재전송이면 처음 응답을 그대로 돌려준다 (U5). */
+/** HTTP 상태와 본문. 멱등 재전송이면 처음 응답을 그대로 돌려준다. */
 data class HoldResult(val status: HttpStatus, val body: ReservationResponse)
 
 /**
- * 여러 날짜 원자적 HOLD (PLAN 5.1, 구현 명세 5.2). 전 과정이 TxRunner의 트랜잭션 하나다.
- * Quote 검증 → 숙박일 오름차순 조건부 차감(한 날짜라도 실패하면 SOLD_OUT으로 전체 롤백) → 예약 생성 → Outbox.
+ * 여러 날짜 원자적 HOLD + 영속 멱등성 (PLAN 5.1·5.3, 구현 명세 5.2).
+ *
+ * 1. 빠른 경로: Redis 캐시 → 커밋된 멱등 기록. 있으면 처음 응답(다른 내용이면 422)
+ * 2. 트랜잭션(TxRunner): 멱등 기록 삽입 → Quote 검증 → 숙박일 오름차순 조건부 차감 → 예약 생성 → Outbox → 멱등 기록 완료
+ * 3. 중복 키(DuplicateKey): 커밋된 멱등 기록, 없으면 예약 생성 키로 해소 (기록이 TTL로 사라진 경우)
+ * 4. 쓰기 충돌 재시도 소진: 같은 키가 먼저 커밋됐는지 짧게 대기 조회한 뒤에만 503 (ADR 0007-4)
  */
 @Service
 class HoldService(
@@ -62,17 +83,40 @@ class HoldService(
     private val quotes: QuoteService,
     private val inventory: InventoryOperations,
     private val outbox: OutboxWriter,
+    private val idempotency: IdempotencyStore,
+    private val cache: IdempotencyCache,
+    private val reservations: ReservationStore,
+    private val json: JsonMapper,
     private val clock: Clock,
     @Value("\${staygate.reservation.hold-ttl:10m}") private val holdTtl: Duration,
+    @Value("\${staygate.idempotency.await-committed:2s}") private val awaitCommitted: Duration,
+    @Value("\${staygate.idempotency.await-poll:50ms}") private val awaitPoll: Duration,
 ) {
+    var sleeper: Sleeper = Sleeper.THREAD
 
     fun hold(command: HoldCommand): HoldResult {
-        val reservation = txRunner.run(OPERATION) { holdInTransaction(command) }
-        return HoldResult(HttpStatus.CREATED, ReservationResponse.of(reservation))
+        val requestHash = command.requestHash()
+
+        cache.get(command.scope, command.idempotencyKey)?.let { return replay(it, requestHash) }
+        idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) }
+
+        val (result, cached) = try {
+            txRunner.run(OPERATION) { holdInTransaction(command, requestHash) }
+        } catch (e: DuplicateKeyException) {
+            return resolveDuplicate(command, requestHash)
+        } catch (e: StayGateException) {
+            if (e.code != ErrorCode.RETRY_LATER) throw e
+            awaitCommittedRecord(command)?.let { return replayRecord(it, requestHash, cacheIt = true) }
+            throw e
+        }
+        cache.put(command.scope, command.idempotencyKey, cached)
+        return result
     }
 
-    private fun holdInTransaction(command: HoldCommand): Reservation {
-        val now = clock.instant()
+    private fun holdInTransaction(command: HoldCommand, requestHash: String): Pair<HoldResult, CachedResponse> {
+        val now = clock.nowMillis()
+        idempotency.begin(command.scope, command.idempotencyKey, requestHash, now)
+
         val quote = quotes.find(command.quoteId)
             ?: throw StayGateException(ErrorCode.QUOTE_NOT_FOUND, "견적이 없습니다 quoteId=${command.quoteId}")
         if (quote.isExpired(now)) throw StayGateException(ErrorCode.QUOTE_EXPIRED, "견적이 만료되었습니다. 다시 견적을 받으세요")
@@ -93,6 +137,7 @@ class HoldService(
                 source = ReservationSource.API,
                 clientId = command.clientId,
                 creationKey = command.idempotencyKey,
+                creationRequestHash = requestHash,
                 roomTypeId = quote.roomTypeId,
                 checkIn = quote.checkIn,
                 checkOut = quote.checkOut,
@@ -108,8 +153,45 @@ class HoldService(
             ),
         )
         outbox.reservation(reservation.reservationId, reservation.version, reservation.status.name, now)
-        return reservation
+
+        val body = ReservationResponse.of(reservation)
+        val bodyJson = json.writeValueAsString(body)
+        idempotency.complete(command.scope, command.idempotencyKey, HttpStatus.CREATED.value(), bodyJson, reservationId)
+        return HoldResult(HttpStatus.CREATED, body) to CachedResponse(requestHash, HttpStatus.CREATED.value(), bodyJson)
     }
+
+    /** 같은 키가 이미 커밋돼 있다. 멱등 기록이 있으면 그 응답, 없으면(TTL 만료) 생성 키로 기존 예약을 찾는다. */
+    private fun resolveDuplicate(command: HoldCommand, requestHash: String): HoldResult {
+        idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) }
+        val existing = reservations.findByCreationKey(command.clientId, command.idempotencyKey)
+            ?: throw StayGateException(ErrorCode.RETRY_LATER, "중복 요청을 확인하지 못했습니다. 잠시 후 다시 시도하세요")
+        if (existing.creationRequestHash != requestHash) throw keyReused()
+        return HoldResult(HttpStatus.OK, ReservationResponse.of(existing))
+    }
+
+    /** 같은 키의 다른 요청이 커밋되기를 잠깐 기다린다. IN_PROGRESS 기록 없이 "나머지는 같은 결과"를 지키기 위해서다. */
+    private fun awaitCommittedRecord(command: HoldCommand): IdempotencyRecord? {
+        val deadline = System.nanoTime() + awaitCommitted.toNanos()
+        while (System.nanoTime() < deadline) {
+            idempotency.find(command.scope, command.idempotencyKey)?.let { return it }
+            sleeper.sleep(awaitPoll)
+        }
+        return idempotency.find(command.scope, command.idempotencyKey)
+    }
+
+    private fun replayRecord(record: IdempotencyRecord, requestHash: String, cacheIt: Boolean): HoldResult {
+        val cached = CachedResponse(record.requestHash, record.responseStatus!!, record.responseBody!!)
+        if (cacheIt && record.requestHash == requestHash) cache.put(record.scope, record.key, cached)
+        return replay(cached, requestHash)
+    }
+
+    private fun replay(cached: CachedResponse, requestHash: String): HoldResult {
+        if (cached.requestHash != requestHash) throw keyReused()
+        return HoldResult(HttpStatus.valueOf(cached.status), json.readValue(cached.body, ReservationResponse::class.java))
+    }
+
+    private fun keyReused() =
+        StayGateException(ErrorCode.IDEMPOTENCY_KEY_REUSED, "같은 Idempotency-Key로 다른 내용의 요청이 왔습니다")
 
     private fun requireMatches(command: HoldCommand, quote: Quote) {
         val mismatches = listOfNotNull(

@@ -7,6 +7,7 @@ import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
 import com.yuhoyuho.staygate.core.inventory.StayDates
+import com.yuhoyuho.staygate.core.common.time.nowMillis
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -83,7 +84,7 @@ class QuoteService(
             NightlyPrice(rate.date, rate.price, rate.id!!)
         }
 
-        val now = clock.instant()
+        val now = clock.nowMillis()
         return mongoTemplate.insert(
             Quote(
                 quoteId = UUID.randomUUID().toString(),
