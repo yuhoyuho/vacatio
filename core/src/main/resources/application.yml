@@ -38,3 +38,7 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
+    # Grafana의 API 지연 p95 패널(histogram_quantile)에 필요한 버킷
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true

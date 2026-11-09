@@ -15,6 +15,7 @@ import com.yuhoyuho.staygate.core.inventory.StayDates
 import com.yuhoyuho.staygate.core.outbox.OutboxWriter
 import com.yuhoyuho.staygate.core.quote.Quote
 import com.yuhoyuho.staygate.core.quote.QuoteService
+import io.micrometer.core.instrument.MeterRegistry
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.data.mongodb.core.MongoTemplate
@@ -87,6 +88,7 @@ class HoldService(
     private val cache: IdempotencyCache,
     private val reservations: ReservationStore,
     private val json: JsonMapper,
+    private val meterRegistry: MeterRegistry,
     private val clock: Clock,
     @Value("\${staygate.reservation.hold-ttl:10m}") private val holdTtl: Duration,
     @Value("\${staygate.idempotency.await-committed:2s}") private val awaitCommitted: Duration,
@@ -94,24 +96,39 @@ class HoldService(
 ) {
     var sleeper: Sleeper = Sleeper.THREAD
 
-    fun hold(command: HoldCommand): HoldResult {
+    /** 결과마다 `staygate.hold.requests{outcome}`를 하나 올린다. 매진(sold_out)과 재시도 소진(retry_later)을 나눠 센다 (PLAN 5.1). */
+    fun hold(command: HoldCommand): HoldResult = try {
+        val (result, outcome) = holdOnce(command)
+        count(outcome)
+        result
+    } catch (e: StayGateException) {
+        count(OUTCOMES[e.code] ?: "error")
+        throw e
+    } catch (e: Exception) {
+        count("error")
+        throw e
+    }
+
+    private fun holdOnce(command: HoldCommand): Pair<HoldResult, String> {
         val requestHash = command.requestHash()
 
-        cache.get(command.scope, command.idempotencyKey)?.let { return replay(it, requestHash) }
-        idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) }
+        cache.get(command.scope, command.idempotencyKey)?.let { return replay(it, requestHash) to REPLAYED }
+        idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) to REPLAYED }
 
         val (result, cached) = try {
             txRunner.run(OPERATION) { holdInTransaction(command, requestHash) }
         } catch (e: DuplicateKeyException) {
-            return resolveDuplicate(command, requestHash)
+            return resolveDuplicate(command, requestHash) to REPLAYED
         } catch (e: StayGateException) {
             if (e.code != ErrorCode.RETRY_LATER) throw e
-            awaitCommittedRecord(command)?.let { return replayRecord(it, requestHash, cacheIt = true) }
+            awaitCommittedRecord(command)?.let { return replayRecord(it, requestHash, cacheIt = true) to REPLAYED }
             throw e
         }
         cache.put(command.scope, command.idempotencyKey, cached)
-        return result
+        return result to "created"
     }
+
+    private fun count(outcome: String) = meterRegistry.counter("staygate.hold.requests", "outcome", outcome).increment()
 
     private fun holdInTransaction(command: HoldCommand, requestHash: String): Pair<HoldResult, CachedResponse> {
         val now = clock.nowMillis()
@@ -207,5 +224,14 @@ class HoldService(
 
     companion object {
         const val OPERATION = "hold"
+        private const val REPLAYED = "replayed"
+        private val OUTCOMES = mapOf(
+            ErrorCode.SOLD_OUT to "sold_out",
+            ErrorCode.RETRY_LATER to "retry_later",
+            ErrorCode.QUOTE_EXPIRED to "quote_expired",
+            ErrorCode.QUOTE_MISMATCH to "quote_mismatch",
+            ErrorCode.QUOTE_NOT_FOUND to "quote_not_found",
+            ErrorCode.IDEMPOTENCY_KEY_REUSED to "key_reused",
+        )
     }
 }
