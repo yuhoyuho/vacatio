@@ -25,8 +25,17 @@ data class HoldRequest(
 @RestController
 class ReservationController(
     private val holds: HoldService,
+    private val transitions: TransitionService,
     private val reservations: ReservationStore,
 ) {
+
+    /** 이미 CONFIRMED면 200 + 현재 상태(no-op). 만료 시각이 지났으면 409 HOLD_EXPIRED. */
+    @PostMapping("/reservations/{reservationId}/confirm")
+    fun confirm(@PathVariable reservationId: String): ReservationResponse = transitions.confirm(reservationId)
+
+    /** 이미 CANCELLED면 200 + 현재 상태(no-op). 재고 반환은 정확히 한 번. */
+    @PostMapping("/reservations/{reservationId}/cancel")
+    fun cancel(@PathVariable reservationId: String): ReservationResponse = transitions.cancel(reservationId)
 
     @PostMapping("/reservations/holds")
     fun hold(

@@ -73,6 +73,28 @@ class HoldControllerTest(
     }
 
     @Test
+    fun `확정과 취소는 200과 바뀐 상태를 돌려주고 취소된 예약 확정은 409 INVALID_TRANSITION이다`() {
+        fx.room("deluxe", checkIn, days = 1, total = 5)
+        val quote = fx.quote("deluxe", checkIn, checkIn.plusDays(1))
+        val body = postHold(quote.quoteId).andReturn().response.contentAsString
+        val id = Regex(""""reservationId":"([^"]+)"""").find(body)!!.groupValues[1]
+
+        mockMvc.post("/reservations/$id/confirm").andExpect {
+            status { isOk() }
+            jsonPath("$.status") { value("CONFIRMED") }
+            jsonPath("$.version") { value(2) }
+        }
+        mockMvc.post("/reservations/$id/cancel").andExpect {
+            status { isOk() }
+            jsonPath("$.status") { value("CANCELLED") }
+        }
+        mockMvc.post("/reservations/$id/confirm").andExpect {
+            status { isConflict() }
+            jsonPath("$.code") { value("INVALID_TRANSITION") }
+        }
+    }
+
+    @Test
     fun `없는 예약을 조회하면 404 RESERVATION_NOT_FOUND다`() {
         mockMvc.get("/reservations/nope").andExpect {
             status { isNotFound() }
