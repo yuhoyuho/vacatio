@@ -1,0 +1,81 @@
+{
+  "uid": "staygate-phase1",
+  "title": "StayGate · Phase 1 예약·재고",
+  "description": "HOLD 결과(매진 vs 재시도 소진 구분), 쓰기 충돌 재시도, 예약 전이, 멱등 캐시, 불변식 위반. 지표 이름은 GrafanaDashboardTest가 앱 코드와 맞춰 본다.",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HOLD 결과 (초당, outcome별) — sold_out과 retry_later를 구분해 본다",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome) (rate(staygate_hold_requests_total[1m]))", "legendFormat": "{{outcome}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "쓰기 충돌 재시도 / 재시도 소진 (초당, operation별)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (operation) (rate(staygate_tx_retries_total[1m]))", "legendFormat": "retry {{operation}}" },
+        { "refId": "B", "expr": "sum by (operation) (rate(staygate_tx_retry_exhausted_total[1m]))", "legendFormat": "exhausted {{operation}}" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "예약 상태 전이 (초당)",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (from, to) (rate(staygate_reservation_transitions_total[1m]))", "legendFormat": "{{from}} → {{to}}" },
+        { "refId": "B", "expr": "rate(staygate_hold_expired_total[5m])", "legendFormat": "만료 워커" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "API 지연 p95 (uri별)",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le, uri) (rate(http_server_requests_seconds_bucket{application=\"staygate-core\"}[1m])))", "legendFormat": "{{uri}}" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "멱등 응답 캐시 (Redis, 초당)",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (result) (rate(staygate_idempotency_cache_total[1m]))", "legendFormat": "{{result}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "불변식 위반 (항상 0이어야 한다)",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(staygate_invariant_violations_total) or vector(0)", "legendFormat": "violations" }
+      ]
+    }
+  ]
+}

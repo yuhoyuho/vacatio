@@ -1,48 +1,30 @@
 package com.yuhoyuho.staygate.core
 
+import com.yuhoyuho.staygate.core.support.IntegrationTest
+import com.yuhoyuho.staygate.core.support.IntegrationTestBase
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.bson.Document
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection
-import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.transaction.support.TransactionTemplate
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
-import org.testcontainers.mongodb.MongoDBContainer
 
 /**
  * Phase 0 B2: 실제 Mongo(단일 노드 replica set)에서 멀티 도큐먼트 트랜잭션이
  * 커밋·롤백되는지 확인한다. Phase 1의 여러 날짜 원자적 HOLD가 이 전제 위에 선다.
- *
- * Docker가 없으면 건너뛴다(로컬 Windows). CI(ubuntu 러너)에서는 항상 실행된다.
  */
-@SpringBootTest
-@Testcontainers(disabledWithoutDocker = true)
-class MongoTransactionTest(
-    @Autowired private val mongoTemplate: MongoTemplate,
-    @Autowired private val transactionTemplate: TransactionTemplate,
-) {
-    companion object {
-        // Testcontainers 2.x는 replica set이 기본값이 아니다(1.x와 다름) → withReplicaSet() 필수.
-        // 이미지 태그는 Gradle이 infra/docker-compose.yml에서 읽어 넘긴다 (유일한 출처, ADR 0006).
-        @Container
-        @ServiceConnection
-        @JvmStatic
-        val mongo: MongoDBContainer = MongoDBContainer(
-            System.getProperty("staygate.mongo.image") ?: error("staygate.mongo.image 시스템 속성이 없습니다 (Gradle로 실행)"),
-        ).withReplicaSet()
+@IntegrationTest
+class MongoTransactionTest(@Autowired private val transactionTemplate: TransactionTemplate) : IntegrationTestBase() {
 
+    companion object {
         private const val COLLECTION = "tx_smoke"
     }
 
     @BeforeEach
-    fun 컬렉션_비우기() {
-        mongoTemplate.dropCollection(COLLECTION)
-        mongoTemplate.createCollection(COLLECTION)
+    fun 컬렉션_준비() {
+        // 트랜잭션 안에서 컬렉션을 새로 만들지 않는다 (구현 명세 8절)
+        if (!mongoTemplate.collectionExists(COLLECTION)) mongoTemplate.createCollection(COLLECTION)
     }
 
     @Test

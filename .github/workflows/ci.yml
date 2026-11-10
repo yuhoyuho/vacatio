@@ -91,13 +91,36 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
-      # 호스트(러너)에서 compose의 Mongo에 접속해 스냅샷 읽기까지 수행 → 종료 코드 0이어야 한다.
-      - name: Consistency checker against compose stack
-        run: scripts/check.sh
+      # 검사 대상(inventory_days)이 비어 있으면 "위반 없음(0)"이 아니라 "판정 불가(2)"여야 한다.
+      - name: Consistency checker on empty stack is undecidable (exit 2)
+        run: |
+          set +e
+          scripts/check.sh
+          code=$?
+          echo "exit code: $code"
+          [ "$code" -eq 2 ]
+
+      - name: Start core app against compose stack
+        run: |
+          ./gradlew -q :core:bootJar
+          jar=$(ls core/build/libs/*.jar | grep -v plain)
+          nohup java -jar "$jar" > core.log 2>&1 &
+          for i in $(seq 1 90); do
+            curl -fs http://localhost:8080/actuator/health/readiness | grep -q UP && { echo "core ready"; exit 0; }
+            sleep 1
+          done
+          cat core.log
+          exit 1
+
+      # 견적 → HOLD → 확정·취소 → 검사기 0, 카운터 변조 → 검사기 1 (scripts/e2e-smoke.sh)
+      - name: E2E smoke (real app + independent checker)
+        run: scripts/e2e-smoke.sh
 
       - name: Show logs on failure
         if: failure()
-        run: docker compose -f infra/docker-compose.yml logs --no-color
+        run: |
+          docker compose -f infra/docker-compose.yml logs --no-color
+          [ -f core.log ] && tail -200 core.log || true
 
       - name: Tear down
         if: always()

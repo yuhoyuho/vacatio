@@ -13,6 +13,17 @@ spring:
 server:
   port: 8080
 
+staygate:
+  # 쓰기 충돌(TransientTransactionError) 재시도: 최초 1회 + 최대 3회, full jitter 백오프 (PLAN 5.1, ADR 0007-8)
+  tx:
+    max-retries: 3
+    base-backoff: 10ms
+    max-backoff: 200ms
+  quote:
+    ttl: 15m # PLAN 5.6
+  reservation:
+    hold-ttl: 10m # ADR 0007-7. 전량 판매 실험에서는 실험 시간보다 길게
+
 management:
   endpoints:
     web:
@@ -27,3 +38,7 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
+    # Grafana의 API 지연 p95 패널(histogram_quantile)에 필요한 버킷
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true

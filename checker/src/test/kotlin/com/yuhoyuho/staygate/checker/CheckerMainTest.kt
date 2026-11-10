@@ -21,6 +21,12 @@ class CheckerMainTest {
     }
 
     @Test
+    fun `기본 등록 검사는 Phase 1 검사 5종이다`() {
+        assertThat(registeredChecks.map { it.name })
+            .containsExactly("over-confirm", "counter-range", "counter-match", "ledger-replay", "ledger-reservation")
+    }
+
+    @Test
     fun `Mongo에 접속할 수 없으면 위반 없음이 아니라 실행 오류(2)로 끝난다`() {
         // 아무것도 듣지 않는 포트. 서버 선택 제한 시간 안에 실패해야 한다.
         val code = runChecker("mongodb://localhost:1/staygate?directConnection=true&serverSelectionTimeoutMS=500", emptyList())

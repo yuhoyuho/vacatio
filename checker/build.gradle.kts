@@ -14,4 +14,7 @@ dependencies {
 
 application {
     mainClass = "com.yuhoyuho.staygate.checker.CheckerMainKt"
+    // 위반 보고에 한글이 들어간다. Windows 기본 코드페이지(CP949)로 내보내면 Git Bash·CI 로그에서 깨지므로 UTF-8로 고정한다.
+    // (PowerShell은 scripts/check.ps1이 콘솔 출력 인코딩을 UTF-8로 맞춘다)
+    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
 }
