@@ -3,8 +3,11 @@ package com.yuhoyuho.staygate.channelsim.admin
 import com.yuhoyuho.staygate.channelsim.fault.FaultInjector
 import com.yuhoyuho.staygate.channelsim.receive.ChannelStore
 import com.yuhoyuho.staygate.contracts.channel.Channels
+import com.yuhoyuho.staygate.contracts.channel.InventoryEntry
 import org.springframework.http.HttpStatus
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
+import org.springframework.web.server.ResponseStatusException
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
@@ -26,6 +29,11 @@ class AdminController(private val store: ChannelStore, private val faults: Fault
         val s = store.channel(channel)!!.stats()
         ChannelReport(s.applied, s.replayed, s.stale, s.duplicateApplies, faults.counts(channel).mapKeys { it.key.name })
     }
+
+    /** 장애 없이 읽는 실제 노출 재고. 독립 검사기의 채널 수렴 판정용 (ADR 0008-10). */
+    @GetMapping("/admin/channels/{channel}/inventory")
+    fun inventory(@PathVariable channel: String): List<InventoryEntry> =
+        (store.channel(channel) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "알 수 없는 채널: $channel")).inventory()
 
     /** 채널 상태·통계 초기화 = 시뮬레이터 재시작과 같은 효과 (ADR 0008-4). 장애 설정은 그대로 둔다 (`DELETE /admin/faults`). */
     @PostMapping("/admin/reset")

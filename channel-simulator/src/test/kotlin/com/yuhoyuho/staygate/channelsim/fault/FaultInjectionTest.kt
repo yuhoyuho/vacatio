@@ -122,6 +122,19 @@ class FaultInjectionTest(@LocalServerPort private val port: Int) {
     }
 
     @Test
+    fun `채널 재고 조회도 실패 장애를 받지만 관리용 조회는 장애 없이 실제 상태를 보여준다`() {
+        putInventory("c1", 3, 1)
+        faults("naver", """{"failureRate":1.0}""")
+
+        // 대사는 채널의 공개 조회를 쓴다 → 장애를 그대로 겪는다
+        assertThat(send("GET", "/channels/naver/inventory").statusCode()).isEqualTo(500)
+        // 독립 검사기는 관리용 조회로 시뮬레이터의 실제 상태를 읽는다 → 판정이 장애에 흔들리지 않는다
+        val admin = send("GET", "/admin/channels/naver/inventory")
+        assertThat(admin.statusCode()).isEqualTo(200)
+        assertThat(admin.body()).contains("\"available\":3")
+    }
+
+    @Test
     fun `한 채널의 장애는 다른 채널에 영향을 주지 않는다`() {
         faults("naver", """{"failureRate":1.0}""")
 

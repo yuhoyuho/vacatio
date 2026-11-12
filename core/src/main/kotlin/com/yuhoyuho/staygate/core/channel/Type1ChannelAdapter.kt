@@ -2,6 +2,7 @@ package com.yuhoyuho.staygate.core.channel
 
 import com.yuhoyuho.staygate.contracts.channel.ApplyResponse
 import com.yuhoyuho.staygate.contracts.channel.InventoryCommand
+import com.yuhoyuho.staygate.contracts.channel.InventoryEntry
 import com.yuhoyuho.staygate.contracts.channel.ReservationStatusCommand
 import org.springframework.stereotype.Component
 import tools.jackson.databind.json.JsonMapper
@@ -34,25 +35,57 @@ class Type1ChannelAdapter(private val properties: ChannelProperties, private val
     override fun sendReservation(channel: String, reservationId: String, command: ReservationStatusCommand): SendResult =
         put("/channels/${seg(channel)}/reservations/${seg(reservationId)}", jsonMapper.writeValueAsString(command))
 
+    override fun inventorySnapshot(channel: String): SnapshotResult {
+        val request = HttpRequest.newBuilder(URI.create(properties.baseUrl + "/channels/${seg(channel)}/inventory"))
+            .timeout(properties.readTimeout)
+            .GET()
+            .build()
+        val response = when (val r = exchange(request)) {
+            is Exchange.Response -> r.response
+            is Exchange.Error -> return SnapshotResult.Failed(r.kind, r.detail)
+        }
+        val status = response.statusCode()
+        return when {
+            status == 200 -> try {
+                SnapshotResult.Entries(jsonMapper.readValue(response.body(), Array<InventoryEntry>::class.java).toList())
+            } catch (e: Exception) {
+                SnapshotResult.Failed(FailureKind.CONTRACT_ERROR, "본문을 읽을 수 없음: ${e.message}")
+            }
+            status >= 500 -> SnapshotResult.Failed(FailureKind.SERVER_ERROR, "HTTP $status")
+            else -> SnapshotResult.Failed(FailureKind.CONTRACT_ERROR, "HTTP $status")
+        }
+    }
+
+    private sealed interface Exchange {
+        data class Response(val response: HttpResponse<String>) : Exchange
+
+        data class Error(val kind: FailureKind, val detail: String) : Exchange
+    }
+
+    private fun exchange(request: HttpRequest): Exchange = try {
+        Exchange.Response(http.send(request, HttpResponse.BodyHandlers.ofString()))
+    } catch (e: HttpConnectTimeoutException) {
+        Exchange.Error(FailureKind.CONNECTION, "connect timeout: ${e.message}")
+    } catch (e: HttpTimeoutException) {
+        Exchange.Error(FailureKind.TIMEOUT, "read timeout after ${properties.readTimeout}")
+    } catch (e: ConnectException) {
+        Exchange.Error(FailureKind.CONNECTION, "connect failed: ${e.message ?: e.javaClass.simpleName}")
+    } catch (e: IOException) {
+        Exchange.Error(FailureKind.CONNECTION, "io: ${e.message ?: e.javaClass.simpleName}")
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        Exchange.Error(FailureKind.CONNECTION, "interrupted")
+    }
+
     private fun put(path: String, body: String): SendResult {
         val request = HttpRequest.newBuilder(URI.create(properties.baseUrl + path))
             .timeout(properties.readTimeout)
             .header("Content-Type", "application/json")
             .PUT(HttpRequest.BodyPublishers.ofString(body))
             .build()
-        val response = try {
-            http.send(request, HttpResponse.BodyHandlers.ofString())
-        } catch (e: HttpConnectTimeoutException) {
-            return SendResult.Failed(FailureKind.CONNECTION, "connect timeout: ${e.message}")
-        } catch (e: HttpTimeoutException) {
-            return SendResult.Failed(FailureKind.TIMEOUT, "read timeout after ${properties.readTimeout}")
-        } catch (e: ConnectException) {
-            return SendResult.Failed(FailureKind.CONNECTION, "connect failed: ${e.message ?: e.javaClass.simpleName}")
-        } catch (e: IOException) {
-            return SendResult.Failed(FailureKind.CONNECTION, "io: ${e.message ?: e.javaClass.simpleName}")
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return SendResult.Failed(FailureKind.CONNECTION, "interrupted")
+        val response = when (val r = exchange(request)) {
+            is Exchange.Response -> r.response
+            is Exchange.Error -> return SendResult.Failed(r.kind, r.detail)
         }
         val status = response.statusCode()
         return when {

@@ -2,6 +2,7 @@ package com.yuhoyuho.staygate.core.channel
 
 import com.yuhoyuho.staygate.contracts.channel.ApplyResponse
 import com.yuhoyuho.staygate.contracts.channel.InventoryCommand
+import com.yuhoyuho.staygate.contracts.channel.InventoryEntry
 import com.yuhoyuho.staygate.contracts.channel.ReservationStatusCommand
 
 /**
@@ -12,6 +13,15 @@ interface ChannelPort {
     fun sendInventory(channel: String, roomTypeId: String, date: String, command: InventoryCommand): SendResult
 
     fun sendReservation(channel: String, reservationId: String, command: ReservationStatusCommand): SendResult
+
+    /** 채널이 노출 중인 재고 전체 (대사용). */
+    fun inventorySnapshot(channel: String): SnapshotResult
+}
+
+sealed interface SnapshotResult {
+    data class Entries(val entries: List<InventoryEntry>) : SnapshotResult
+
+    data class Failed(val kind: FailureKind, val detail: String) : SnapshotResult
 }
 
 sealed interface SendResult {

@@ -74,7 +74,8 @@ class ChannelState(val name: String, private val commandCapacity: Int = 100_000)
         lateinit var response: ApplyResponse
         map.compute(mapKey) { _, current ->
             val stored = results[commandId]
-            val currentVersion = current?.let(appliedVersionOf) ?: 0
+            // 반영한 적 없음은 -1: 시드 재고(version 0)도 첫 명령이면 적용한다 (대사가 초기 재고를 노출시킨다)
+            val currentVersion = current?.let(appliedVersionOf) ?: -1
             when {
                 stored != null -> {
                     response = stored.copy(replayed = true)

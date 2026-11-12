@@ -56,9 +56,9 @@ class ReceiveControllerTest(@Autowired private val mockMvc: MockMvc) {
     }
 
     @Test
-    fun `버전이 1 미만이거나 재고가 음수이거나 commandId가 비면 400이다`() {
+    fun `버전이 음수이거나 재고가 음수이거나 commandId가 비면 400이다`() {
         listOf(
-            """{"commandId":"c1","available":1,"version":0}""",
+            """{"commandId":"c1","available":1,"version":-1}""",
             """{"commandId":"c1","available":-1,"version":1}""",
             """{"commandId":"","available":1,"version":1}""",
         ).forEach { putInventory(body = it).andExpect { status { isBadRequest() } } }

@@ -207,6 +207,37 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
             OutboxDelivery::class.java,
         ).matchedCount == 1L
 
+    /**
+     * 대사가 찾은 불일치로 작업을 다시 연다 (구현 명세 7절). [sentVersion]은 대상이 실제로 반영한 버전으로 **낮출 수 있다**
+     * (대상이 상태를 잃었으면 -1). IN_FLIGHT 작업은 건드리지 않는다 (다음 주기에 다시 판단). 다시 열었으면 true.
+     * 작업이 없으면 만든다 (한 번도 바뀌지 않은 시드 재고는 outbox 이벤트가 없어 작업도 없다).
+     */
+    fun reopen(destination: String, resourceType: ResourceType, resourceKey: String, coreVersion: Long, sentVersion: Long, now: Instant): Boolean {
+        val nowDate = Date.from(now)
+        val filter = Document(
+            mapOf(
+                "destination" to destination, "resourceType" to resourceType.name, "resourceKey" to resourceKey,
+                "status" to Document("\$ne", DeliveryStatus.IN_FLIGHT.name),
+            ),
+        )
+        val set = Document()
+            .append("targetVersion", Document("\$max", listOf("\$targetVersion", coreVersion)))
+            .append("sentVersion", sentVersion)
+            .append("status", DeliveryStatus.PENDING.name)
+            .append("attempts", 0)
+            .append("nextAttemptAt", nowDate)
+            .append("pendingSince", Document("\$ifNull", listOf("\$pendingSince", nowDate)))
+            .append("updatedAt", nowDate)
+        return try {
+            mongoTemplate.getCollection(OutboxDelivery.COLLECTION).updateOne(filter, listOf(Document("\$set", set)), UpdateOptions().upsert(true))
+            true
+        } catch (e: MongoWriteException) {
+            // 필터가 IN_FLIGHT를 빼므로 IN_FLIGHT 문서가 있으면 upsert가 새 문서를 넣으려다 unique 충돌이 난다 → 건드리지 않음
+            if (e.error.category != ErrorCategory.DUPLICATE_KEY) throw e
+            false
+        }
+    }
+
     // upsert로 만든 문서의 _id는 ObjectId다. 드라이버 컬렉션을 직접 쓸 때는 Spring처럼 직접 바꿔 준다
     private fun id(deliveryJobId: String): Any = if (ObjectId.isValid(deliveryJobId)) ObjectId(deliveryJobId) else deliveryJobId
 

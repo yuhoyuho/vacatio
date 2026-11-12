@@ -57,6 +57,13 @@ class ChannelStateTest {
     }
 
     @Test
+    fun `한 번도 바뀌지 않은 초기 재고(버전 0)도 처음이면 적용한다`() {
+        // 시드한 재고는 version 0이다. 반영한 적 없음은 -1로 보므로 0도 새 버전이다 (대사가 초기 재고를 노출시킨다)
+        assertThat(inv("c0", available = 10, version = 0).result).isEqualTo(ApplyResult.APPLIED)
+        assertThat(inv("c0b", available = 10, version = 0).result).isEqualTo(ApplyResult.STALE)
+    }
+
+    @Test
     fun `재고 버전은 객실 타입·날짜마다 따로 비교한다`() {
         inv("c5", available = 7, version = 5)
 

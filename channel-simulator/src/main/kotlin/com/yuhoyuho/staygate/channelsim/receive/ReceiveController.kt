@@ -50,8 +50,25 @@ class ReceiveController(private val store: ChannelStore, private val faults: Fau
         return withFaults(channel) { state.applyReservation(reservationId, command) }
     }
 
+    /**
+     * 채널의 노출 재고 전체 (core 대사가 쓴다). 실제 채널처럼 실패·타임아웃 장애를 받는다.
+     * 응답 유실·지연 적용은 조회에는 의미가 없어 정상 응답으로 둔다. 독립 검사기는 장애 없는 `/admin/channels/{ch}/inventory`를 쓴다.
+     */
     @GetMapping("/channels/{channel}/inventory")
-    fun inventory(@PathVariable channel: String): List<InventoryEntry> = state(channel).inventory()
+    fun inventory(@PathVariable channel: String): ResponseEntity<List<InventoryEntry>> {
+        val state = state(channel)
+        val settings = faults.settings(channel)
+        if (settings.latencyMs > 0) Thread.sleep(settings.latencyMs)
+        return when (faults.decide(channel)) {
+            Fault.FAIL -> ResponseEntity.internalServerError().build()
+            Fault.REJECT -> ResponseEntity.badRequest().build()
+            Fault.TIMEOUT -> {
+                Thread.sleep(settings.timeoutDelayMs)
+                ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT).build()
+            }
+            else -> ResponseEntity.ok(state.inventory())
+        }
+    }
 
     @GetMapping("/channels/{channel}/inventory/{roomTypeId}/{date}")
     fun inventory(@PathVariable channel: String, @PathVariable roomTypeId: String, @PathVariable date: String): InventoryEntry =
@@ -96,7 +113,7 @@ class ReceiveController(private val store: ChannelStore, private val faults: Fau
 
     private fun validate(commandId: String, version: Long) {
         require(commandId.isNotBlank(), "commandId가 필요합니다")
-        require(version >= 1, "version은 1 이상이어야 합니다")
+        require(version >= 0, "version은 0 이상이어야 합니다")
     }
 
     private fun require(condition: Boolean, message: String) {
