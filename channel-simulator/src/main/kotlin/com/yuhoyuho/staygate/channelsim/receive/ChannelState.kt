@@ -112,6 +112,4 @@ class ChannelStore {
         if (Channels.isKnown(name)) channels.computeIfAbsent(name) { ChannelState(it) } else null
 
     fun reset() = channels.clear()
-
-    fun stats(): Map<String, ChannelStats> = Channels.ALL.associateWith { channel(it)!!.stats() }
 }

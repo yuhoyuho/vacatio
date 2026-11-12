@@ -1,5 +1,7 @@
 package com.yuhoyuho.staygate.channelsim.receive
 
+import com.yuhoyuho.staygate.channelsim.fault.Fault
+import com.yuhoyuho.staygate.channelsim.fault.FaultInjector
 import com.yuhoyuho.staygate.contracts.channel.ApplyResponse
 import com.yuhoyuho.staygate.contracts.channel.ApplyResult
 import com.yuhoyuho.staygate.contracts.channel.InventoryCommand
@@ -10,10 +12,8 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
-import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
-import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.server.ResponseStatusException
 
@@ -22,7 +22,7 @@ import org.springframework.web.server.ResponseStatusException
  * 200 APPLIED / 409 STALE / 404 알 수 없는 채널·없는 리소스 / 400 본문 오류 (core는 400을 계약 오류로 보고 DLQ로 보낸다)
  */
 @RestController
-class ReceiveController(private val store: ChannelStore) {
+class ReceiveController(private val store: ChannelStore, private val faults: FaultInjector) {
 
     @PutMapping("/channels/{channel}/inventory/{roomTypeId}/{date}")
     fun putInventory(
@@ -35,7 +35,7 @@ class ReceiveController(private val store: ChannelStore) {
         require(DATE.matches(date), "date는 yyyy-MM-dd여야 합니다")
         require(command.available >= 0, "available은 0 이상이어야 합니다")
         validate(command.commandId, command.version)
-        return respond(state.applyInventory(roomTypeId, date, command))
+        return withFaults(channel) { state.applyInventory(roomTypeId, date, command) }
     }
 
     @PutMapping("/channels/{channel}/reservations/{reservationId}")
@@ -47,7 +47,7 @@ class ReceiveController(private val store: ChannelStore) {
         val state = state(channel)
         require(command.status.isNotBlank() && command.externalReservationId.isNotBlank(), "status·externalReservationId가 필요합니다")
         validate(command.commandId, command.version)
-        return respond(state.applyReservation(reservationId, command))
+        return withFaults(channel) { state.applyReservation(reservationId, command) }
     }
 
     @GetMapping("/channels/{channel}/inventory")
@@ -61,12 +61,33 @@ class ReceiveController(private val store: ChannelStore) {
     fun reservation(@PathVariable channel: String, @PathVariable reservationId: String): ReservationEntry =
         state(channel).reservation(reservationId) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND)
 
-    @GetMapping("/admin/stats")
-    fun stats(): Map<String, ChannelStats> = store.stats()
-
-    @PostMapping("/admin/reset")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    fun reset() = store.reset()
+    /**
+     * 장애 주입 (구현 명세 5.2). 본문 검증(400)은 장애 판정보다 먼저 한다.
+     * - FAIL: 즉시 500, 적용 안 함 / TIMEOUT: 지연 후 504, 적용 안 함
+     * - RESPONSE_LOSS: 적용한 뒤 응답만 늦춘다 → 호출 측은 타임아웃 ("처리는 됐는데 응답 유실")
+     * - DELAYED_APPLY: 지금은 500, 지연 뒤 같은 명령을 적용 시도 → 늦게 도착한 오래된 명령 (순서 역전)
+     */
+    private fun withFaults(channel: String, apply: () -> ApplyResponse): ResponseEntity<ApplyResponse> {
+        val settings = faults.settings(channel)
+        if (settings.latencyMs > 0) Thread.sleep(settings.latencyMs)
+        return when (faults.decide(channel)) {
+            Fault.NONE -> respond(apply())
+            Fault.FAIL -> ResponseEntity.internalServerError().build()
+            Fault.TIMEOUT -> {
+                Thread.sleep(settings.timeoutDelayMs)
+                ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT).build()
+            }
+            Fault.RESPONSE_LOSS -> {
+                val response = apply()
+                Thread.sleep(settings.lossDelayMs)
+                respond(response)
+            }
+            Fault.DELAYED_APPLY -> {
+                faults.later(settings.applyDelayMs) { apply() }
+                ResponseEntity.internalServerError().build()
+            }
+        }
+    }
 
     private fun state(channel: String) =
         store.channel(channel) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "알 수 없는 채널: $channel")

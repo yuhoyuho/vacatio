@@ -29,8 +29,9 @@ class ChannelSimulator(val context: ConfigurableApplicationContext) : AutoClosea
     val baseUrl = "http://localhost:$port"
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
 
-    /** 상태·통계 초기화 (시뮬레이터 재시작 흉내). */
+    /** 장애 설정 해제 + 상태·통계 초기화 (시뮬레이터 재시작 흉내). */
     fun reset() {
+        send("DELETE", "/admin/faults")
         send("POST", "/admin/reset")
     }
 
