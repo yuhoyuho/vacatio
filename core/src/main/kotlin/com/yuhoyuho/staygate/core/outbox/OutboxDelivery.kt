@@ -1,8 +1,11 @@
 package com.yuhoyuho.staygate.core.outbox
 
 import com.mongodb.ErrorCategory
+import com.mongodb.MongoBulkWriteException
 import com.mongodb.MongoWriteException
+import com.mongodb.client.model.BulkWriteOptions
 import com.mongodb.client.model.FindOneAndUpdateOptions
+import com.mongodb.client.model.UpdateOneModel
 import com.mongodb.client.model.IndexModel
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
@@ -26,6 +29,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Date
 import java.util.UUID
+import java.util.concurrent.Executors
 import org.springframework.data.mongodb.core.mapping.Document as MongoDocument
 
 /**
@@ -36,6 +40,15 @@ import org.springframework.data.mongodb.core.mapping.Document as MongoDocument
  * - DLQ: 재시도 한도 초과·계약 오류. 새 버전이나 대사가 다시 연다 (ADR 0008-7)
  */
 enum class DeliveryStatus { PENDING, IN_FLIGHT, DONE, DLQ }
+
+/** 대상 하나에 합칠 변경 하나 (디스패처 → DeliveryStore.enqueueAll). */
+data class DeliveryChange(
+    val destination: String,
+    val resourceType: ResourceType,
+    val resourceKey: String,
+    val version: Long,
+    val occurredAt: Instant,
+)
 
 /**
  * 대상(채널) × 리소스마다 하나인 전달 작업 (ADR 0008-2). `_id`가 deliveryJobId이고 재시도·최신 상태 교체에도 바뀌지 않는다.
@@ -97,7 +110,48 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
      *
      * 파이프라인 업데이트가 필요해 드라이버 컬렉션을 직접 쓴다. 도메인 트랜잭션 밖의 연산이라 세션에 묶일 필요가 없다.
      */
-    fun enqueue(destination: String, resourceType: ResourceType, resourceKey: String, version: Long, occurredAt: Instant, now: Instant) {
+    fun enqueue(destination: String, resourceType: ResourceType, resourceKey: String, version: Long, occurredAt: Instant, now: Instant) =
+        enqueueAll(listOf(DeliveryChange(destination, resourceType, resourceKey, version, occurredAt)), now)
+
+    /**
+     * 여러 변경을 bulk 한 번으로 합친다 (순서 있음 = 같은 키의 upsert가 서로 경합하지 않는다).
+     * 다른 프로세스와 같은 키를 동시에 처음 만들면 unique 충돌이 날 수 있다 → 실패한 것만 한 건씩 다시 보낸다 (그때는 문서가 이미 있다).
+     */
+    fun enqueueAll(changes: List<DeliveryChange>, now: Instant) {
+        if (changes.isEmpty()) return
+        // 대상(채널)끼리는 같은 문서를 건드리지 않는다 → 대상별 bulk를 병렬로 보낸다.
+        // 한 bulk 안에서 순차 upsert 수백 건이 디스패처 한 번 실행을 0.3~0.6초로 늘려 전파 지연의 절반을 차지했다 (Phase 2 실험)
+        val byDestination = changes.groupBy { it.destination }.values.toList()
+        if (byDestination.size == 1) {
+            bulk(byDestination.single(), now)
+        } else {
+            byDestination.map { group -> bulkPool.submit { bulk(group, now) } }.forEach { it.get() }
+        }
+    }
+
+    private val bulkPool = Executors.newFixedThreadPool(8) { r -> Thread(r, "delivery-enqueue").apply { isDaemon = true } }
+
+    private fun bulk(changes: List<DeliveryChange>, now: Instant) {
+        val models = changes.map { enqueueModel(it, now) }
+        val collection = mongoTemplate.getCollection(OutboxDelivery.COLLECTION)
+        try {
+            collection.bulkWrite(models, BulkWriteOptions().ordered(true))
+        } catch (e: MongoBulkWriteException) {
+            if (e.writeErrors.any { ErrorCategory.fromErrorCode(it.code) != ErrorCategory.DUPLICATE_KEY }) throw e
+            // ordered: 첫 오류 위치부터 나머지가 실행되지 않았다 → 그 위치부터 한 건씩 다시
+            models.drop(e.writeErrors.minOf { it.index }).forEach { model ->
+                try {
+                    collection.bulkWrite(listOf(model))
+                } catch (retry: MongoBulkWriteException) {
+                    if (retry.writeErrors.any { ErrorCategory.fromErrorCode(it.code) != ErrorCategory.DUPLICATE_KEY }) throw retry
+                    collection.bulkWrite(listOf(model))
+                }
+            }
+        }
+    }
+
+    private fun enqueueModel(change: DeliveryChange, now: Instant): UpdateOneModel<Document> {
+        val (destination, resourceType, resourceKey, version, occurredAt) = change
         val filter = Document(mapOf("destination" to destination, "resourceType" to resourceType.name, "resourceKey" to resourceKey))
         val sent = Document("\$ifNull", listOf("\$sentVersion", 0L))
         val isNew = Document("\$eq", listOf(Document("\$type", "\$status"), "missing"))
@@ -126,47 +180,50 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
                 ),
             )
             .append("updatedAt", nowDate)
-        val collection = mongoTemplate.getCollection(OutboxDelivery.COLLECTION)
-        val upsert = { collection.updateOne(filter, listOf(Document("\$set", set)), UpdateOptions().upsert(true)) }
-        try {
-            upsert()
-        } catch (e: MongoWriteException) {
-            // 같은 키를 동시에 upsert하면 한쪽이 unique 충돌을 받는다. 그때는 문서가 이미 있으므로 한 번 더 하면 갱신이 된다
-            if (e.error.category != ErrorCategory.DUPLICATE_KEY) throw e
-            upsert()
-        }
+        return UpdateOneModel(filter, listOf(Document("\$set", set)), UpdateOptions().upsert(true))
     }
 
     /**
-     * 보낼 작업을 최대 [limit]건 잡는다 (구현 명세 4.2 claim). 작업마다 `findAndModify` 한 번이라 두 워커가 같은 작업을 잡지 않는다.
+     * 보낼 작업을 최대 [limit]건 잡는다 (구현 명세 4.2 claim).
      * 대상: PENDING이고 다음 시도 시각이 됨, 또는 IN_FLIGHT인데 lease가 끝남(잡은 워커가 죽음 → 크래시 복구).
+     *
+     * 왕복 3번: 후보 id 조회 → 같은 조건을 다시 건 updateMany로 새 leaseToken 부여 → 그 토큰으로 조회.
+     * 조건을 다시 걸므로 그 사이 다른 워커가 잡은 작업은 빠진다 (두 워커가 같은 작업을 잡지 않는다).
+     * 처음에는 작업마다 findAndModify를 했는데, 실험(채널 8개 × 배치 50)에서 Mongo 왕복이 전파 지연을 키웠다.
      */
     fun claim(destination: String, now: Instant, lease: Duration, limit: Int): List<OutboxDelivery> {
-        val claimed = mutableListOf<OutboxDelivery>()
-        while (claimed.size < limit) {
-            val query = Query(
-                Criteria.where("destination").`is`(destination).orOperator(
-                    Criteria.where("status").`is`(DeliveryStatus.PENDING).and("nextAttemptAt").lte(now),
-                    Criteria.where("status").`is`(DeliveryStatus.IN_FLIGHT).and("leaseUntil").lte(now),
-                ),
-            ).with(Sort.by("nextAttemptAt"))
-            val update = Update()
+        val claimable = Criteria.where("destination").`is`(destination).orOperator(
+            Criteria.where("status").`is`(DeliveryStatus.PENDING).and("nextAttemptAt").lte(now),
+            Criteria.where("status").`is`(DeliveryStatus.IN_FLIGHT).and("leaseUntil").lte(now),
+        )
+        val candidates = mongoTemplate.find(
+            Query(claimable).with(Sort.by("nextAttemptAt")).limit(limit).apply { fields().include("_id") },
+            Document::class.java,
+            OutboxDelivery.COLLECTION,
+        ).map { it.get("_id") }
+        if (candidates.isEmpty()) return emptyList()
+        val token = UUID.randomUUID().toString()
+        mongoTemplate.updateMulti(
+            Query(Criteria.where("_id").`in`(candidates)).addCriteria(claimable),
+            Update()
                 .set("status", DeliveryStatus.IN_FLIGHT)
                 .set("leaseUntil", now.plus(lease))
-                .set("leaseToken", UUID.randomUUID().toString())
-                .set("updatedAt", now)
-            claimed += mongoTemplate.findAndModify(query, update, FindAndModifyOptions.options().returnNew(true), OutboxDelivery::class.java)
-                ?: break
-        }
-        return claimed
+                .set("leaseToken", token)
+                .set("updatedAt", now),
+            OutboxDelivery::class.java,
+        )
+        return mongoTemplate.find(Query(Criteria.where("leaseToken").`is`(token)), OutboxDelivery::class.java)
     }
 
     /**
      * 대상이 [confirmedVersion]까지 반영했음을 기록한다. lease를 쥔 워커만 할 수 있다 (`leaseToken` 조건).
      * 보내는 동안 새 변경이 들어와 `targetVersion > sentVersion`이면 PENDING으로 바로 다시 열고, 아니면 DONE.
      * 반환값은 갱신 **전** 문서(전파 지연 계산용 pendingSince). lease를 잃었으면 null이고 아무것도 바꾸지 않는다.
+     *
+     * 남은 목표가 있으면 pendingSince를 [readAt](보낼 상태를 읽은 시각)으로 옮긴다. 남은 변경은 그 뒤에 커밋됐으므로
+     * 실제보다 조금 이른(보수적) 기준이다. 예전 값을 그대로 두면 계속 바뀌는 리소스의 지연이 끝없이 커 보인다 (Phase 2 실험에서 확인).
      */
-    fun complete(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, now: Instant): OutboxDelivery? {
+    fun complete(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, now: Instant, readAt: Instant = now): OutboxDelivery? {
         val nowDate = Date.from(now)
         val remaining = Document("\$gt", listOf("\$targetVersion", "\$sentVersion"))
         val pipeline = listOf(
@@ -177,7 +234,7 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
                     .append("status", cond(remaining, DeliveryStatus.PENDING.name, DeliveryStatus.DONE.name))
                     .append("nextAttemptAt", nowDate)
                     .append("attempts", 0)
-                    .append("pendingSince", cond(remaining, "\$pendingSince", "\$\$REMOVE"))
+                    .append("pendingSince", cond(remaining, Date.from(readAt), "\$\$REMOVE"))
                     .append("lastCommandId", commandId)
                     .append("updatedAt", nowDate),
             ),

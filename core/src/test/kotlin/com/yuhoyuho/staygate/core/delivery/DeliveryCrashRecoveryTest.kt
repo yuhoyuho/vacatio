@@ -78,6 +78,31 @@ class DeliveryCrashRecoveryTest(
     }
 
     @Test
+    fun `이미 잡힌 작업은 lease가 끝나기 전까지 다른 잡기에 포함되지 않는다`() {
+        assertThat(store.claim("naver", clock.instant(), lease, 20)).hasSize(1)
+
+        assertThat(store.claim("naver", clock.instant(), lease, 20)).isEmpty()
+    }
+
+    @Test
+    fun `보내는 동안 새 변경이 오면 다시 PENDING이 되고 지연 기준은 상태를 읽은 시각으로 옮긴다`() {
+        val claimed = store.claim("naver", clock.instant(), lease, 20).single()
+        val readAt = clock.instant().plusMillis(100)
+        // 보내는 사이 재고가 다시 바뀌어 디스패처가 목표 버전을 올렸다
+        store.enqueue("naver", ResourceType.INVENTORY, "rt-1:2026-12-24", 2, readAt.plusMillis(50), readAt.plusMillis(60))
+
+        store.complete(claimed, confirmedVersion = 1, commandId = "c1", now = readAt.plusMillis(200), readAt = readAt)
+
+        assertThat(naverJob()).satisfies({
+            assertThat(it.status).isEqualTo(DeliveryStatus.PENDING)
+            assertThat(it.sentVersion).isEqualTo(1)
+            assertThat(it.targetVersion).isEqualTo(2)
+            // 예전 pendingSince(첫 변경 시각)를 그대로 두면 계속 바뀌는 리소스의 지연이 끝없이 커 보인다
+            assertThat(it.pendingSince).isEqualTo(readAt)
+        })
+    }
+
+    @Test
     fun `lease를 잃은 워커의 완료 처리는 버려진다`() {
         val stale = store.claim("naver", clock.instant(), lease, 20).single()
         clock.advance(lease.plusSeconds(1))

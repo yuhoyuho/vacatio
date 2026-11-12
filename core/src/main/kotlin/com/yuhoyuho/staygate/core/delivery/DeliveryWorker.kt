@@ -59,7 +59,7 @@ class DeliveryWorker(
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
     @Value("\${staygate.delivery.lease:30s}") private val lease: Duration,
-    @Value("\${staygate.delivery.batch-size:20}") private val batchSize: Int,
+    @Value("\${staygate.delivery.batch-size:50}") private val batchSize: Int,
     @Value("\${staygate.delivery.max-attempts:10}") private val maxAttempts: Int,
     @Value("\${staygate.delivery.threads-per-channel:4}") private val threadsPerChannel: Int,
 ) : DisposableBean {
@@ -69,7 +69,7 @@ class DeliveryWorker(
     private val running = ConcurrentHashMap<String, AtomicBoolean>()
     private val propagation = ConcurrentHashMap<String, Timer>()
 
-    @Scheduled(fixedDelayString = "\${staygate.delivery.interval:200ms}")
+    @Scheduled(fixedDelayString = "\${staygate.delivery.interval:100ms}")
     fun scheduled() = dispatchAll()
 
     /** 채널마다 runOnce를 그 채널의 드라이버 스레드에 넘긴다. 이미 돌고 있는 채널은 건너뛴다. */
@@ -79,7 +79,9 @@ class DeliveryWorker(
             if (flag.compareAndSet(false, true)) {
                 driver(channel).execute {
                     try {
-                        runOnce(channel)
+                        // 배치가 가득 차 있으면 남은 작업이 있다는 뜻이다 → 다음 주기를 기다리지 않고 이어서 처리한다 (상한 있음)
+                        var rounds = 0
+                        while (runOnce(channel) >= batchSize && ++rounds < MAX_ROUNDS_PER_TICK) Unit
                     } catch (e: Exception) {
                         log.error("전달 실행 실패 channel={}", channel, e)
                     } finally {
@@ -94,8 +96,11 @@ class DeliveryWorker(
     fun runOnce(destination: String): Int {
         val jobs = store.claim(destination, clock.nowMillis(), lease, batchSize)
         if (jobs.isEmpty()) return 0
+        // 보낼 상태는 배치 단위로 한 번에 읽는다 (리소스 종류마다 쿼리 1번)
+        val readAt = clock.nowMillis()
+        val latest = reader.latestAll(jobs)
         val pool = sender(destination)
-        jobs.map { job -> job to pool.submit { process(job) } }.forEach { (job, future) ->
+        jobs.map { job -> job to pool.submit { process(job, latest[job.deliveryJobId], readAt) } }.forEach { (job, future) ->
             try {
                 future.get()
             } catch (e: Exception) {
@@ -116,8 +121,7 @@ class DeliveryWorker(
         }
     }
 
-    private fun process(job: OutboxDelivery) {
-        val latest = reader.latest(job.resourceType, job.resourceKey)
+    private fun process(job: OutboxDelivery, latest: LatestState?, readAt: Instant) {
         if (latest == null) {
             log.warn("리소스가 없어 보낼 상태가 없습니다 deliveryJobId={} {} {}", job.deliveryJobId, job.resourceType, job.resourceKey)
             finish(job, job.targetVersion, job.lastCommandId, "missing")
@@ -136,7 +140,7 @@ class DeliveryWorker(
                     result.response.replayed -> "replayed"
                     else -> "applied"
                 }
-                finish(job, result.response.appliedVersion, commandId, outcome)
+                finish(job, result.response.appliedVersion, commandId, outcome, readAt)
             }
             is SendResult.Failed -> {
                 val now = clock.nowMillis()
@@ -159,9 +163,9 @@ class DeliveryWorker(
             ?: SendResult.Failed(FailureKind.CONTRACT_ERROR, "외부 예약 번호가 없는 예약은 채널에 보낼 수 없습니다")
     }
 
-    private fun finish(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, outcome: String) {
+    private fun finish(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, outcome: String, readAt: Instant? = null) {
         val now = clock.nowMillis()
-        val before = store.complete(job, confirmedVersion, commandId, now)
+        val before = store.complete(job, confirmedVersion, commandId, now, readAt ?: now)
         if (before == null) {
             count(job.destination, "lease_lost")
             return
@@ -195,5 +199,6 @@ class DeliveryWorker(
 
     private companion object {
         val log = LoggerFactory.getLogger(DeliveryWorker::class.java)
+        const val MAX_ROUNDS_PER_TICK = 50
     }
 }

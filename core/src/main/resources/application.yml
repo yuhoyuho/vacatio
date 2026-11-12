@@ -9,6 +9,13 @@ spring:
     redis:
       host: ${STAYGATE_REDIS_HOST:localhost}
       port: 6379
+  # @Scheduled 작업(디스패처·전달 워커·만료 워커·대사·게이지)이 기본 스레드 1개를 나눠 쓰면 디스패처가 도는 동안
+  # 나머지가 모두 밀린다 (Phase 2 첫 실험에서 확인). 전달 HTTP는 채널별 실행기에서 따로 돈다.
+  task:
+    scheduling:
+      pool:
+        size: 4
+      thread-name-prefix: staygate-scheduling-
 
 server:
   port: 8080
