@@ -33,7 +33,7 @@ class ChannelIsolationTest(
         fx.room("rt-1", checkIn, days = 20, total = 5)
         holds.hold(HoldCommand("c1", "k1", fx.quote("rt-1", checkIn, checkIn.plusDays(20)).quoteId)) // 날짜 20개 × 채널 8개
         dispatcher.runOnce()
-        faults("naver", """{"timeoutRate":1.0,"timeoutDelayMs":1000}""") // 작업마다 core 읽기 타임아웃(300ms)까지 묶인다
+        faults("naver", """{"timeoutRate":1.0,"timeoutDelayMs":2000}""") // 작업마다 core 읽기 타임아웃(1s)까지 묶인다
 
         val others = Channels.ALL - "naver"
         val deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos()
@@ -45,6 +45,6 @@ class ChannelIsolationTest(
 
         others.forEach { assertThat(jobs(it)).`as`(it).hasSize(20).allSatisfy { j -> assertThat(j.status).isEqualTo(DeliveryStatus.DONE) } }
         assertThat(jobs("naver")).noneSatisfy { assertThat(it.status).isEqualTo(DeliveryStatus.DONE) }
-        worker.awaitIdle(Duration.ofSeconds(10)) // naver 실행기가 남은 타임아웃을 끝내기를 기다려 다음 테스트에 섞이지 않게 한다
+        worker.awaitIdle(Duration.ofSeconds(30)) // naver 실행기가 남은 타임아웃을 끝내기를 기다려 다음 테스트에 섞이지 않게 한다
     }
 }

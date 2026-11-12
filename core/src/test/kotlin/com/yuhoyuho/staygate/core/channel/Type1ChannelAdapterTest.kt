@@ -62,8 +62,8 @@ class Type1ChannelAdapterTest(
 
     @Test
     fun `읽기 타임아웃을 넘기면 타임아웃이다 (적용 여부는 모른다)`() {
-        assertThat(properties.readTimeout).isEqualTo(Duration.ofMillis(300))
-        faults("naver", """{"timeoutRate":1.0,"timeoutDelayMs":700}""")
+        assertThat(properties.readTimeout).isEqualTo(Duration.ofSeconds(1))
+        faults("naver", """{"timeoutRate":1.0,"timeoutDelayMs":2000}""")
 
         assertThat((send() as SendResult.Failed).kind).isEqualTo(FailureKind.TIMEOUT)
     }

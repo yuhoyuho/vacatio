@@ -4,12 +4,13 @@ import org.springframework.test.context.TestPropertySource
 
 /**
  * 전달 통합 테스트 = 실제 Mongo·Redis + 같은 JVM 시뮬레이터 + 짧은 HTTP 타임아웃 (구현 명세 8.1·8.3).
- * 실제 지연이 필요한 장애(타임아웃·응답 유실)는 core 읽기 타임아웃 300ms, 시뮬레이터 지연 600ms 이상으로 재현한다.
+ * 실제 지연이 필요한 장애(타임아웃·응답 유실)는 core 읽기 타임아웃 1s, 시뮬레이터 지연 2s로 재현한다.
+ * 300ms로 두었더니 부하가 걸린 테스트 JVM(앱 2개 + 컨테이너)에서 타임아웃이 주제가 아닌 테스트까지 가짜 TIMEOUT을 받았다 (20회 중 3회).
  * 같은 설정을 쓰는 테스트 클래스끼리 Spring 컨텍스트(와 시뮬레이터)를 공유한다.
  */
 @Target(AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.RUNTIME)
 @IntegrationTest
 @WithChannelSimulator
-@TestPropertySource(properties = ["staygate.channels.read-timeout=300ms", "staygate.channels.connect-timeout=300ms"])
+@TestPropertySource(properties = ["staygate.channels.read-timeout=1s", "staygate.channels.connect-timeout=1s"])
 annotation class DeliveryTest

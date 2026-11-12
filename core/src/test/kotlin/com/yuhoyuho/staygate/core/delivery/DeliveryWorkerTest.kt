@@ -119,7 +119,7 @@ class DeliveryWorkerTest(
     fun `응답이 유실돼도 같은 버전 재시도는 같은 commandId라 한 번만 적용된다`() {
         fx.room("rt-1", checkIn, days = 1, total = 5)
         hold()
-        faults("naver", """{"responseLossRate":1.0,"lossDelayMs":700}""")
+        faults("naver", """{"responseLossRate":1.0,"lossDelayMs":2000}""")
         deliver()
         assertThat(naverJob().status).isEqualTo(DeliveryStatus.PENDING)
         assertThat(naverJob().lastError).containsIgnoringCase("timeout")
