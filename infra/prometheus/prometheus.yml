@@ -15,6 +15,9 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8080"]
         labels: { module: core }
+      # 로컬에서 8080을 다른 프로그램이 쓰면 core를 18080으로 띄운다 (scripts·실험 스크립트 기본값). 안 쓰는 쪽은 down으로 보인다
+      - targets: ["host.docker.internal:18080"]
+        labels: { module: core }
       - targets: ["host.docker.internal:8081"]
         labels: { module: channel-simulator }
       - targets: ["host.docker.internal:8082"]

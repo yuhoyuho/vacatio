@@ -1,0 +1,97 @@
+{
+  "uid": "staygate-phase2",
+  "title": "StayGate · Phase 2 채널 전달 (모델 A)",
+  "description": "채널별 전파 지연 p95, 전달 결과, 대기·DLQ 적체, 대사 불일치, 채널 수신 API, 시뮬레이터 장애·예약 결과. 지표 이름은 GrafanaPhase2DashboardTest가 앱 코드와 맞춰 본다.",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "전파 지연 p95 (채널별, 초) — 목표 정상 시 < 2초",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le, destination) (rate(staygate_delivery_propagation_seconds_bucket[1m])))", "legendFormat": "{{destination}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "전달 결과 (초당, outcome별)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome) (rate(staygate_delivery_attempts_total[1m]))", "legendFormat": "{{outcome}}" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "보낼 것이 남은 작업 (채널별) / 처리 대기 outbox 이벤트",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (destination) (staygate_delivery_pending)", "legendFormat": "pending {{destination}}" },
+        { "refId": "B", "expr": "sum(staygate_outbox_undispatched)", "legendFormat": "undispatched events" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "DLQ 작업 (채널별) — 새 버전·대사가 다시 연다",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (destination) (staygate_delivery_dlq)", "legendFormat": "{{destination}}" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "대사 불일치 (채널·종류별, 마지막 실행) / 다시 연 작업 (초당)",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (channel, kind) (staygate_reconciliation_mismatches)", "legendFormat": "{{kind}} {{channel}}" },
+        { "refId": "B", "expr": "sum(rate(staygate_reconciliation_reopened_total[1m]))", "legendFormat": "reopened/s" },
+        { "refId": "C", "expr": "sum by (channel) (rate(staygate_reconciliation_errors_total[5m]))", "legendFormat": "조회 실패 {{channel}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "채널 수신 API (초당, operation·outcome별)",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (operation, outcome) (rate(staygate_channel_requests_total[1m]))", "legendFormat": "{{operation}} {{outcome}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "시뮬레이터 주입 장애 (초당, 종류별)",
+      "gridPos": { "x": 0, "y": 24, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (kind) (rate(channelsim_faults_total[1m]))", "legendFormat": "{{kind}}" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "채널 예약 시도 결과 (초당) / 이상 신호 (0이어야 함)",
+      "gridPos": { "x": 12, "y": 24, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome) (rate(channelsim_bookings_total[1m]))", "legendFormat": "{{outcome}}" },
+        { "refId": "B", "expr": "sum by (kind) (channelsim_booking_anomalies_total)", "legendFormat": "anomaly {{kind}}" }
+      ]
+    }
+  ]
+}
