@@ -107,4 +107,14 @@ class ReservationStore(private val mongoTemplate: MongoTemplate) {
         ),
         Reservation::class.java,
     )
+
+    /** 채널 예약의 영구 생성 키 조회 (channel_external_id partial unique 인덱스). 오래된 생성 요청 재도착도 이걸로 막는다. */
+    fun findByExternalId(channel: String, externalReservationId: String): Reservation? = mongoTemplate.findOne(
+        org.springframework.data.mongodb.core.query.Query(
+            org.springframework.data.mongodb.core.query.Criteria.where("source").`is`(ReservationSource.CHANNEL)
+                .and("channel").`is`(channel)
+                .and("externalReservationId").`is`(externalReservationId),
+        ),
+        Reservation::class.java,
+    )
 }
