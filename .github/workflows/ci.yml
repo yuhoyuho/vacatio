@@ -62,7 +62,7 @@ jobs:
   # 로컬 인프라(infra/) 검증: 설정 구문 + 실제 기동 시 Mongo replica set 초기화.
   infra:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
 
@@ -105,6 +105,7 @@ jobs:
           ./gradlew -q :core:bootJar
           jar=$(ls core/build/libs/*.jar | grep -v plain)
           nohup java -jar "$jar" > core.log 2>&1 &
+          echo $! > core.pid
           for i in $(seq 1 90); do
             curl -fs http://localhost:8080/actuator/health/readiness | grep -q UP && { echo "core ready"; exit 0; }
             sleep 1
@@ -115,6 +116,22 @@ jobs:
       # 견적 → HOLD → 확정·취소 → 검사기 0, 카운터 변조 → 검사기 1 (scripts/e2e-smoke.sh)
       - name: E2E smoke (real app + independent checker)
         run: scripts/e2e-smoke.sh
+
+      # Phase 2 실험 축소판 (구현 명세 11절): core·시뮬레이터 별도 프로세스 + k6 + PLAN 장애 비율 → 독립 검사기 판정
+      # (중앙 승인 모델(A)에서 초과 확정 0, 종료 후 2분 내 채널 불일치 0, 중복 적용 0, 이상 신호 0). 10분 실험은 로컬에서 실행해 리포트에 기록한다.
+      - name: Phase 2 experiment (reduced, faults)
+        run: |
+          kill "$(cat core.pid)"   # E2E용 core(8080)와 같은 DB를 쓰지 않게 내린다
+          VUS=10 DURATION=1m scripts/experiment-phase2.sh faults
+
+      - name: Upload experiment results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experiment-phase2
+          path: build/experiments/phase2/
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Show logs on failure
         if: failure()

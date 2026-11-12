@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Phase 2 실험 (PLAN 6절, 구현 명세 11절): core·채널 시뮬레이터를 별도 프로세스로 띄우고(ADR 0004) k6 트래픽을 흘린 뒤
+# 독립 검사기로 판정한다. 결과는 build/experiments/phase2/<mode>-<시각>/result.json.
+#
+# 모드
+#   normal       장애 없음 → 전파 지연 p95 < 2초 판정
+#   faults       PLAN 장애 비율(실패 20%·타임아웃 10%·중복 15%·순서 역전 10%·응답 유실 5%)
+#                → 중앙 승인 모델(A)에서 초과 확정 0, 종료 후 2분 내 채널 불일치 0, 트래픽 중 불일치 비율 기록
+#   isolation    naver만 100% 타임아웃 → 다른 채널 전파 p95 < 2초 (한 채널 장애가 다른 채널에 영향 없음)
+#   kill-worker  트래픽 중 core 프로세스를 강제 종료(kill -9)했다가 재시작 → 유실 0(수렴)·중복 적용 0
+#
+# 전제: Mongo(rs0)·Redis가 떠 있다 (docker compose -f infra/docker-compose.yml up -d mongo redis [prometheus])
+# 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT
+# 주의: 실험 DB의 문서를 모두 지운다 (EXPERIMENT_RESET=0이면 지우지 않음). 로컬 8080은 다른 앱이 쓸 수 있어 core 기본 포트는 18080.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+mode="${1:-faults}"
+case "$mode" in normal|faults|isolation|kill-worker) ;; *) echo "알 수 없는 모드: $mode" >&2; exit 2 ;; esac
+
+vus="${VUS:-50}"
+duration="${DURATION:-10m}"
+core_port="${CORE_PORT:-18080}"
+sim_port="${SIM_PORT:-8081}"
+room_count="${ROOM_TYPES:-5}"
+days="${DAYS:-30}"
+total="${TOTAL:-10}"
+start_date="${START_DATE:-2027-01-04}"
+converge_limit="${CONVERGE_LIMIT:-120}"
+k6_image="${K6_IMAGE:-grafana/k6:0.54.0}"
+
+run="$(date +%Y%m%d-%H%M%S)"
+out="$root/build/experiments/phase2/$mode-$run"
+mkdir -p "$out"
+core="http://localhost:$core_port"
+sim="http://localhost:$sim_port"
+compose="docker compose -f $root/infra/docker-compose.yml"
+checker="$root/checker/build/install/checker/bin/checker"
+
+log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$out/run.log"; }
+fail() { log "FAIL: $*"; exit 1; }
+mongo_eval() { $compose exec -T mongo mongosh --quiet staygate --eval "$1"; }
+# Git Bash(Windows)에서 docker -v에 넘길 경로
+hostpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
+
+pids_file="$out/pids"
+: > "$pids_file"
+cleanup() {
+    while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$pids_file"
+}
+trap cleanup EXIT
+
+wait_up() {
+    for _ in $(seq 1 120); do
+        curl -fs "$1" >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    fail "$2 가 준비되지 않았습니다 ($1)"
+}
+
+start_core() {
+    java -jar "$core_jar" --server.port="$core_port" \
+        --staygate.channels.base-url="$sim" \
+        --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" \
+        >> "$out/core.log" 2>&1 &
+    echo $! > "$out/core.pid"
+    echo $! >> "$pids_file"
+    wait_up "$core/actuator/health/readiness" core
+}
+
+start_sim() {
+    java -jar "$sim_jar" --server.port="$sim_port" --channelsim.core.base-url="$core" >> "$out/sim.log" 2>&1 &
+    echo $! >> "$pids_file"
+    wait_up "$sim/actuator/health/readiness" channel-simulator
+}
+
+# 검사기 출력에서 검사별 위반 수: "check=count ..." (없으면 빈 문자열)
+violations_by_check() { grep -o 'VIOLATION \[[a-z-]*\]' "$1" | sort | uniq -c | awk '{printf "%s=%s ", $3, $1}' | tr -d '[]' || true; }
+
+# 검사기 실행. $1 = 출력 파일. 종료 코드를 돌려준다 (0 위반 없음 / 1 위반 / 2 판정 불가)
+run_checker() {
+    set +e
+    STAYGATE_CHANNEL_SIM_URL="$sim" "$checker" > "$1" 2>&1
+    local code=$?
+    set -e
+    return $code
+}
+
+# 전파 지연 히스토그램 버킷 (core /actuator/prometheus)
+scrape_buckets() { curl -fs "$core/actuator/prometheus" | grep '^staygate_delivery_propagation_seconds_bucket' || true; }
+
+# 두 스크레이프의 차이로 채널별·전체 p95 (초, 버킷 상한). 결과: "all=0.25(n=..) naver=0.3(n=..) ..."
+p95_from() {
+    awk '
+        function parse(line,   d, le) {
+            match(line, /destination="[^"]*"/); d = substr(line, RSTART + 13, RLENGTH - 14)
+            match(line, /le="[^"]*"/); le = substr(line, RSTART + 4, RLENGTH - 5)
+            return d SUBSEP le SUBSEP $NF
+        }
+        FNR == NR { split(parse($0), p, SUBSEP); before[p[1], p[2]] = p[3]; next }
+        {
+            split(parse($0), p, SUBSEP); d = p[1]; le = p[2]
+            delta = p[3] - before[d, le]
+            cnt[d, le] += delta; cnt["all", le] += delta
+            dests[d] = 1; dests["all"] = 1; les[le] = 1
+        }
+        END {
+            n = 0; for (le in les) if (le != "+Inf") { sorted[++n] = le + 0; name[le + 0] = le }
+            for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (sorted[j] < sorted[i]) { t = sorted[i]; sorted[i] = sorted[j]; sorted[j] = t }
+            for (d in dests) {
+                totalc = cnt[d, "+Inf"]; if (totalc <= 0) continue
+                ans = "inf"
+                for (i = 1; i <= n; i++) if (cnt[d, name[sorted[i]]] >= 0.95 * totalc) { ans = sorted[i]; break }
+                printf "%s=%s(n=%d) ", d, ans, totalc
+            }
+        }' "$1" "$2"
+}
+
+log "모드=$mode VUS=$vus 기간=$duration core=$core sim=$sim 결과=$out"
+
+[ -z "${CI:-}" ] && . "$root/scripts/env.sh" >/dev/null
+"$root/gradlew" -p "$root" -q :core:bootJar :channel-simulator:bootJar :checker:installDist
+core_jar="$(ls "$root"/core/build/libs/*.jar | grep -v plain)"
+sim_jar="$(ls "$root"/channel-simulator/build/libs/*.jar | grep -v plain)"
+
+if [ "${EXPERIMENT_RESET:-1}" = "1" ]; then
+    log "실험 DB 문서 비우기 (인덱스는 유지)"
+    mongo_eval 'db.getCollectionNames().filter(c => !c.startsWith("system.")).forEach(c => db[c].deleteMany({}))' > /dev/null
+fi
+
+rooms=""
+for i in $(seq 1 "$room_count"); do rooms="${rooms:+$rooms,}exp-$run-rt$i"; done
+log "재고·요금 시드: 객실 타입 $room_count개 × $days일 × 재고 $total ($start_date부터)"
+mongo_eval "
+  const rooms = '$rooms'.split(',');
+  const start = new Date('${start_date}T00:00:00Z');
+  const days = [], rates = [];
+  for (const rt of rooms) for (let i = 0; i < $days; i++) {
+    const date = new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10);
+    days.push({ propertyId: 'p1', roomTypeId: rt, date, total: $total, held: 0, confirmed: 0, version: NumberLong('0') });
+    rates.push({ roomTypeId: rt, date, price: NumberLong('100000'), version: 1, effectiveFrom: new Date(0) });
+  }
+  db.inventory_days.insertMany(days); db.rate_versions.insertMany(rates);" > /dev/null
+
+start_sim
+start_core
+
+log "초기 재고 노출: 대사 1회 실행 후 수렴 대기"
+curl -fs -X POST "$core/admin/reconciliation-runs" > /dev/null
+initial_ok=0
+for _ in $(seq 1 60); do
+    if run_checker "$out/checker-initial.txt"; then initial_ok=1; break; fi
+    sleep 2
+done
+[ $initial_ok -eq 1 ] || fail "초기 재고가 채널에 수렴하지 않았습니다: $(violations_by_check "$out/checker-initial.txt")"
+scrape_buckets > "$out/buckets-before.txt"
+
+case "$mode" in
+    faults)
+        faults='{"failureRate":0.2,"timeoutRate":0.1,"timeoutDelayMs":3000,"responseLossRate":0.05,"lossDelayMs":3000,"delayedApplyRate":0.1,"applyDelayMs":1500,"duplicateRate":0.15,"replayOldRate":0.1,"confirmResponseLossRate":0.05}'
+        curl -fs -X PUT "$sim/admin/faults/*" -H 'Content-Type: application/json' -d "$faults" > /dev/null
+        log "장애 주입 (전 채널): $faults" ;;
+    isolation)
+        curl -fs -X PUT "$sim/admin/faults/naver" -H 'Content-Type: application/json' -d '{"timeoutRate":1.0,"timeoutDelayMs":3000}' > /dev/null
+        log "장애 주입: naver 100% 타임아웃" ;;
+esac
+
+log "k6 시작 ($k6_image)"
+MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
+    -v "$(hostpath "$root/scripts/k6"):/scripts:ro" -v "$(hostpath "$out"):/out" \
+    -e SIM_URL="http://host.docker.internal:$sim_port" -e CORE_URL="http://host.docker.internal:$core_port" \
+    -e ROOM_TYPES="$rooms" -e START_DATE="$start_date" -e DAYS="$days" -e VUS="$vus" -e DURATION="$duration" \
+    "$k6_image" run --quiet /scripts/phase2.js > "$out/k6.log" 2>&1 &
+k6_pid=$!
+echo $k6_pid >> "$pids_file"
+
+# 트래픽 중 5초마다 수렴 표본 (기록용 지표: 정상 트래픽 중 불일치 비율)
+samples="$out/samples.tsv"
+printf 'time\texit\tconvergence_violations\tover_confirm_violations\n' > "$samples"
+killed=0
+started=$(date +%s)
+while kill -0 "$k6_pid" 2>/dev/null; do
+    if [ "$mode" = "kill-worker" ] && [ $killed -eq 0 ] && [ $(( $(date +%s) - started )) -ge 30 ]; then
+        log "core 강제 종료 (kill -9) → 5초 뒤 재시작"
+        kill -9 "$(cat "$out/core.pid")" 2>/dev/null || true
+        sleep 5
+        start_core
+        killed=1
+        log "core 재시작 완료"
+    fi
+    code=0
+    run_checker "$out/sample.txt" || code=$?
+    conv=$(grep -c 'VIOLATION \[channel-convergence\]' "$out/sample.txt" || true)
+    over=$(grep -c 'VIOLATION \[over-confirm\]' "$out/sample.txt" || true)
+    printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$code" "$conv" "$over" >> "$samples"
+    sleep 5
+done
+k6_code=0
+wait "$k6_pid" || k6_code=$?
+log "k6 종료 코드 $k6_code ($(grep 'k6 summary' "$out/k6.log" | tail -1))"
+
+curl -fs -X DELETE "$sim/admin/faults" > /dev/null
+log "장애 해제 → 수렴 대기 (상한 ${converge_limit}초, 10초 간격 검사)"
+# 수렴 = 남은 HOLD 0건(트래픽 종료 뒤 만료로 생기는 재고 변경까지 끝남) + 채널 수렴 검사 통과.
+# HOLD가 남아 있으면 곧 만료되어 재고가 또 바뀌므로, 그 전의 통과는 수렴으로 보지 않는다.
+converge_start=$(date +%s)
+converged=""
+while [ $(( $(date +%s) - converge_start )) -le "$converge_limit" ]; do
+    holds=$(mongo_eval "print(db.reservations.countDocuments({status: \"HOLD\"}))" | tr -d "[:space:]")
+    if [ "$holds" = "0" ] && run_checker "$out/checker-converge.txt"; then converged=$(( $(date +%s) - converge_start )); break; fi
+    sleep 10
+done
+
+final_code=0
+run_checker "$out/checker-final.txt" || final_code=$?
+scrape_buckets > "$out/buckets-after.txt"
+p95="$(p95_from "$out/buckets-before.txt" "$out/buckets-after.txt")"
+stats="$(curl -fs "$sim/admin/stats")"
+echo "$stats" > "$out/sim-stats.json"
+dup_applies=$(echo "$stats" | grep -o '"duplicateApplies":[0-9]*' | awk -F: '{s += $2} END {print s + 0}')
+anomalies=$(grep -o '"bookingAnomalies": *[0-9]*' "$out/k6-summary.json" 2>/dev/null | grep -o '[0-9]*$' || echo "?")
+sample_count=$(( $(wc -l < "$samples") - 1 ))
+mismatch_samples=$(awk -F'\t' 'NR > 1 && $3 > 0' "$samples" | wc -l | tr -d ' ')
+over_samples=$(awk -F'\t' 'NR > 1 && $4 > 0' "$samples" | wc -l | tr -d ' ')
+curl -fs "$core/actuator/prometheus" > "$out/core-metrics.txt" || true
+curl -fs "$sim/actuator/prometheus" > "$out/sim-metrics.txt" || true
+prom_buckets="n/a"
+if curl -fs "http://localhost:9090/-/ready" >/dev/null 2>&1; then
+    prom_buckets=$(curl -fs "http://localhost:9090/api/v1/query?query=count(staygate_delivery_propagation_seconds_bucket)" | grep -o '"[0-9]*"\]' | tr -d '"]' || echo 0)
+fi
+
+cat > "$out/result.json" <<EOF
+{
+  "mode": "$mode", "vus": $vus, "duration": "$duration", "roomTypes": $room_count, "days": $days, "total": $total,
+  "k6ExitCode": $k6_code, "bookingAnomalies": "$anomalies",
+  "convergedAfterSeconds": "${converged:-not within ${converge_limit}s}",
+  "finalCheckerExitCode": $final_code, "finalViolations": "$(violations_by_check "$out/checker-final.txt")",
+  "samplesDuringTraffic": $sample_count, "samplesWithChannelMismatch": $mismatch_samples, "samplesWithOverConfirm": $over_samples,
+  "propagationP95Seconds": "$p95",
+  "simulatorDuplicateApplies": $dup_applies,
+  "prometheusPropagationBucketSeries": "$prom_buckets"
+}
+EOF
+tee -a "$out/run.log" < "$out/result.json"
+
+# 판정
+[ "$final_code" -eq 0 ] || fail "최종 검사기 위반(또는 판정 불가 $final_code): $(violations_by_check "$out/checker-final.txt")"
+[ "$over_samples" -eq 0 ] || fail "트래픽 중 초과 확정 표본 $over_samples개"
+[ -n "$converged" ] || fail "장애·트래픽 종료 후 ${converge_limit}초 안에 채널 재고가 수렴하지 않았습니다"
+[ "$dup_applies" -eq 0 ] || fail "시뮬레이터 중복 적용 $dup_applies건"
+[ "$k6_code" -eq 0 ] || fail "k6 실패 (이상 신호 또는 실행 오류, 종료 코드 $k6_code)"
+case "$mode" in
+    normal)
+        echo "$p95" | grep -oE 'all=[0-9.]+' | awk -F= '{exit !($2 < 2)}' || fail "정상 시 전파 p95가 2초 이상: $p95" ;;
+    isolation)
+        for v in $(echo "$p95" | tr ' ' '\n' | grep -vE '^(all|naver)=' | sed -E 's/^[a-z]+=([0-9.]+|inf).*/\1/'); do
+            [ "$v" != "inf" ] && awk -v v="$v" 'BEGIN {exit !(v < 2)}' || fail "naver 장애 중 다른 채널 p95가 2초 이상: $p95"
+        done ;;
+esac
+log "PASS ($mode): 수렴 ${converged}초, p95 $p95"
