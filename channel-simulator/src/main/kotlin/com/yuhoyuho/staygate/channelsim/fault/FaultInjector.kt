@@ -11,7 +11,7 @@ import kotlin.random.Random
 
 /**
  * 채널별 장애 설정 (구현 명세 5.2). 확률은 수신 요청 하나마다 한 번 뽑아 순서대로 판정한다:
- * failure → timeout → responseLoss → delayedApply. 합이 1을 넘으면 거절한다.
+ * failure → timeout → responseLoss → delayedApply → reject(400 계약 오류). 합이 1을 넘으면 거절한다.
  * 아웃바운드(채널 → core) 항목(duplicate·replayOld·confirmResponseLoss)은 예약 클라이언트(U6)가 쓴다.
  */
 data class FaultSettings(
@@ -21,6 +21,7 @@ data class FaultSettings(
     val responseLossRate: Double = 0.0,
     val lossDelayMs: Long = 3_000,
     val delayedApplyRate: Double = 0.0,
+    val rejectRate: Double = 0.0,
     val applyDelayMs: Long = 1_500,
     val latencyMs: Long = 0,
     val duplicateRate: Double = 0.0,
@@ -28,11 +29,11 @@ data class FaultSettings(
     val confirmResponseLossRate: Double = 0.0,
 ) {
     fun validationError(): String? {
-        val rates = listOf(failureRate, timeoutRate, responseLossRate, delayedApplyRate, duplicateRate, replayOldRate, confirmResponseLossRate)
+        val rates = listOf(failureRate, timeoutRate, responseLossRate, delayedApplyRate, rejectRate, duplicateRate, replayOldRate, confirmResponseLossRate)
         val delays = listOf(timeoutDelayMs, lossDelayMs, applyDelayMs, latencyMs)
         return when {
             rates.any { it !in 0.0..1.0 } -> "확률은 0~1이어야 합니다"
-            failureRate + timeoutRate + responseLossRate + delayedApplyRate > 1.0 + 1e-9 -> "수신 장애 확률의 합이 1을 넘습니다"
+            failureRate + timeoutRate + responseLossRate + delayedApplyRate + rejectRate > 1.0 + 1e-9 -> "수신 장애 확률의 합이 1을 넘습니다"
             delays.any { it < 0 } -> "지연은 0 이상이어야 합니다"
             else -> null
         }
@@ -43,7 +44,7 @@ data class FaultSettings(
     }
 }
 
-enum class Fault { NONE, FAIL, TIMEOUT, RESPONSE_LOSS, DELAYED_APPLY }
+enum class Fault { NONE, FAIL, TIMEOUT, RESPONSE_LOSS, DELAYED_APPLY, REJECT }
 
 @Component
 class FaultInjector(private val meterRegistry: MeterRegistry) {
@@ -90,6 +91,7 @@ class FaultInjector(private val meterRegistry: MeterRegistry) {
             Fault.TIMEOUT to s.timeoutRate,
             Fault.RESPONSE_LOSS to s.responseLossRate,
             Fault.DELAYED_APPLY to s.delayedApplyRate,
+            Fault.REJECT to s.rejectRate,
         ).firstOrNull { (_, rate) -> threshold += rate; roll < threshold }?.first ?: Fault.NONE
         record(channel, fault)
         return fault

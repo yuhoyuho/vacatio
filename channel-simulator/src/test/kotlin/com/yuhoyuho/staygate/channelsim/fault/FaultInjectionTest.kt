@@ -69,6 +69,14 @@ class FaultInjectionTest(@LocalServerPort private val port: Int) {
     }
 
     @Test
+    fun `계약 오류 주입은 400을 돌려주고 상태를 바꾸지 않는다`() {
+        faults("naver", """{"rejectRate":1.0}""")
+
+        assertThat(putInventory("c1", 3, 1).statusCode()).isEqualTo(400)
+        assertThat(exposed()).isNull()
+    }
+
+    @Test
     fun `타임아웃 주입은 클라이언트 타임아웃보다 오래 끌고 상태를 바꾸지 않는다`() {
         faults("naver", """{"timeoutRate":1.0,"timeoutDelayMs":800}""")
 

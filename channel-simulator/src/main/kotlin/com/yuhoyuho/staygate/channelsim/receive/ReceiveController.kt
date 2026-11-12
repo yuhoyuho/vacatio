@@ -66,6 +66,7 @@ class ReceiveController(private val store: ChannelStore, private val faults: Fau
      * - FAIL: 즉시 500, 적용 안 함 / TIMEOUT: 지연 후 504, 적용 안 함
      * - RESPONSE_LOSS: 적용한 뒤 응답만 늦춘다 → 호출 측은 타임아웃 ("처리는 됐는데 응답 유실")
      * - DELAYED_APPLY: 지금은 500, 지연 뒤 같은 명령을 적용 시도 → 늦게 도착한 오래된 명령 (순서 역전)
+     * - REJECT: 400 계약 오류 (core는 재시도 없이 DLQ로 보낸다)
      */
     private fun withFaults(channel: String, apply: () -> ApplyResponse): ResponseEntity<ApplyResponse> {
         val settings = faults.settings(channel)
@@ -73,6 +74,7 @@ class ReceiveController(private val store: ChannelStore, private val faults: Fau
         return when (faults.decide(channel)) {
             Fault.NONE -> respond(apply())
             Fault.FAIL -> ResponseEntity.internalServerError().build()
+            Fault.REJECT -> ResponseEntity.badRequest().build()
             Fault.TIMEOUT -> {
                 Thread.sleep(settings.timeoutDelayMs)
                 ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT).build()

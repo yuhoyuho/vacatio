@@ -2,20 +2,30 @@ package com.yuhoyuho.staygate.core.outbox
 
 import com.mongodb.ErrorCategory
 import com.mongodb.MongoWriteException
+import com.mongodb.client.model.FindOneAndUpdateOptions
 import com.mongodb.client.model.IndexModel
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
+import com.mongodb.client.model.ReturnDocument
 import com.mongodb.client.model.UpdateOptions
 import com.yuhoyuho.staygate.contracts.channel.ResourceType
 import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
 import org.bson.Document
+import org.bson.types.ObjectId
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.data.annotation.Id
+import org.springframework.data.domain.Sort
+import org.springframework.data.mongodb.core.FindAndModifyOptions
 import org.springframework.data.mongodb.core.MongoTemplate
+import org.springframework.data.mongodb.core.query.Criteria
+import org.springframework.data.mongodb.core.query.Query
+import org.springframework.data.mongodb.core.query.Update
 import org.springframework.stereotype.Component
+import java.time.Duration
 import java.time.Instant
 import java.util.Date
+import java.util.UUID
 import org.springframework.data.mongodb.core.mapping.Document as MongoDocument
 
 /**
@@ -126,6 +136,79 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
             upsert()
         }
     }
+
+    /**
+     * 보낼 작업을 최대 [limit]건 잡는다 (구현 명세 4.2 claim). 작업마다 `findAndModify` 한 번이라 두 워커가 같은 작업을 잡지 않는다.
+     * 대상: PENDING이고 다음 시도 시각이 됨, 또는 IN_FLIGHT인데 lease가 끝남(잡은 워커가 죽음 → 크래시 복구).
+     */
+    fun claim(destination: String, now: Instant, lease: Duration, limit: Int): List<OutboxDelivery> {
+        val claimed = mutableListOf<OutboxDelivery>()
+        while (claimed.size < limit) {
+            val query = Query(
+                Criteria.where("destination").`is`(destination).orOperator(
+                    Criteria.where("status").`is`(DeliveryStatus.PENDING).and("nextAttemptAt").lte(now),
+                    Criteria.where("status").`is`(DeliveryStatus.IN_FLIGHT).and("leaseUntil").lte(now),
+                ),
+            ).with(Sort.by("nextAttemptAt"))
+            val update = Update()
+                .set("status", DeliveryStatus.IN_FLIGHT)
+                .set("leaseUntil", now.plus(lease))
+                .set("leaseToken", UUID.randomUUID().toString())
+                .set("updatedAt", now)
+            claimed += mongoTemplate.findAndModify(query, update, FindAndModifyOptions.options().returnNew(true), OutboxDelivery::class.java)
+                ?: break
+        }
+        return claimed
+    }
+
+    /**
+     * 대상이 [confirmedVersion]까지 반영했음을 기록한다. lease를 쥔 워커만 할 수 있다 (`leaseToken` 조건).
+     * 보내는 동안 새 변경이 들어와 `targetVersion > sentVersion`이면 PENDING으로 바로 다시 열고, 아니면 DONE.
+     * 반환값은 갱신 **전** 문서(전파 지연 계산용 pendingSince). lease를 잃었으면 null이고 아무것도 바꾸지 않는다.
+     */
+    fun complete(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, now: Instant): OutboxDelivery? {
+        val nowDate = Date.from(now)
+        val remaining = Document("\$gt", listOf("\$targetVersion", "\$sentVersion"))
+        val pipeline = listOf(
+            Document("\$set", Document("sentVersion", Document("\$max", listOf("\$sentVersion", confirmedVersion)))),
+            Document(
+                "\$set",
+                Document()
+                    .append("status", cond(remaining, DeliveryStatus.PENDING.name, DeliveryStatus.DONE.name))
+                    .append("nextAttemptAt", nowDate)
+                    .append("attempts", 0)
+                    .append("pendingSince", cond(remaining, "\$pendingSince", "\$\$REMOVE"))
+                    .append("lastCommandId", commandId)
+                    .append("updatedAt", nowDate),
+            ),
+            Document("\$unset", listOf("leaseToken", "leaseUntil", "lastError")),
+        )
+        val before = mongoTemplate.getCollection(OutboxDelivery.COLLECTION).findOneAndUpdate(
+            Document(mapOf("_id" to id(job.deliveryJobId), "leaseToken" to job.leaseToken)),
+            pipeline,
+            FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE),
+        ) ?: return null
+        return mongoTemplate.converter.read(OutboxDelivery::class.java, before)
+    }
+
+    /** 실패 기록. [dlq]면 DLQ로, 아니면 [nextAttemptAt]에 다시 시도하도록 PENDING으로 둔다. lease를 잃었으면 false. */
+    fun fail(job: OutboxDelivery, commandId: String?, error: String, now: Instant, nextAttemptAt: Instant, dlq: Boolean): Boolean =
+        mongoTemplate.updateFirst(
+            Query(Criteria.where("_id").`is`(job.deliveryJobId).and("leaseToken").`is`(job.leaseToken)),
+            Update()
+                .set("status", if (dlq) DeliveryStatus.DLQ else DeliveryStatus.PENDING)
+                .inc("attempts", 1)
+                .set("nextAttemptAt", nextAttemptAt)
+                .set("lastError", error.take(500))
+                .set("lastCommandId", commandId)
+                .set("updatedAt", now)
+                .unset("leaseToken")
+                .unset("leaseUntil"),
+            OutboxDelivery::class.java,
+        ).matchedCount == 1L
+
+    // upsert로 만든 문서의 _id는 ObjectId다. 드라이버 컬렉션을 직접 쓸 때는 Spring처럼 직접 바꿔 준다
+    private fun id(deliveryJobId: String): Any = if (ObjectId.isValid(deliveryJobId)) ObjectId(deliveryJobId) else deliveryJobId
 
     private fun cond(condition: Any, then: Any, otherwise: Any) = Document("\$cond", listOf(condition, then, otherwise))
 }
