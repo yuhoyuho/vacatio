@@ -101,4 +101,13 @@ class ChannelConvergenceCheckTest {
         assertThat(checksFor(emptyMap()).map { it.name }).doesNotContain("channel-convergence")
         assertThat(checksFor(mapOf("STAYGATE_CHANNEL_SIM_URL" to "http://localhost:8081")).map { it.name }).contains("channel-convergence")
     }
+
+    @Test
+    fun `STAYGATE_CHANNELS가 있으면 그 채널만 검사하고 없으면 8개 전부 검사한다`() {
+        fun channelsOf(env: Map<String, String>) = checksFor(env).filterIsInstance<ChannelConvergenceCheck>().single().channels
+        val url = "STAYGATE_CHANNEL_SIM_URL" to "http://localhost:8081"
+
+        assertThat(channelsOf(mapOf(url, "STAYGATE_CHANNELS" to "naver, yanolja"))).containsExactly("naver", "yanolja")
+        assertThat(channelsOf(mapOf(url))).isEqualTo(Channels.ALL)
+    }
 }

@@ -24,6 +24,7 @@ import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
@@ -76,19 +77,25 @@ class DeliveryWorker(
     fun dispatchAll() {
         channels.names.forEach { channel ->
             val flag = running.computeIfAbsent(channel) { AtomicBoolean() }
-            if (flag.compareAndSet(false, true)) {
-                driver(channel).execute {
-                    try {
-                        // 배치가 가득 차 있으면 남은 작업이 있다는 뜻이다 → 다음 주기를 기다리지 않고 이어서 처리한다 (상한 있음)
-                        var rounds = 0
-                        while (runOnce(channel) >= batchSize && ++rounds < MAX_ROUNDS_PER_TICK) Unit
-                    } catch (e: Exception) {
-                        log.error("전달 실행 실패 channel={}", channel, e)
-                    } finally {
-                        flag.set(false)
-                    }
-                }
+            if (!flag.compareAndSet(false, true)) return@forEach
+            try {
+                driver(channel).execute { drain(channel, flag) }
+            } catch (e: RejectedExecutionException) {
+                // 종료 중(shutdownNow 뒤)에 스케줄이 한 번 더 돌면 거절된다. 깃발을 되돌려야 awaitIdle이 막히지 않는다
+                flag.set(false)
             }
+        }
+    }
+
+    private fun drain(channel: String, flag: AtomicBoolean) {
+        try {
+            // 배치가 가득 차 있으면 남은 작업이 있다는 뜻이다 → 다음 주기를 기다리지 않고 이어서 처리한다 (상한 있음)
+            var rounds = 0
+            while (runOnce(channel) >= batchSize && ++rounds < MAX_ROUNDS_PER_TICK) Unit
+        } catch (e: Exception) {
+            log.error("전달 실행 실패 channel={}", channel, e)
+        } finally {
+            flag.set(false)
         }
     }
 

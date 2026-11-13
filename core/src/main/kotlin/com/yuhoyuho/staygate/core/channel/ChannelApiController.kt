@@ -33,6 +33,9 @@ import java.time.LocalDate
 @Component
 class ChannelSignatureVerifier(private val properties: ChannelProperties, private val clock: Clock, private val meterRegistry: MeterRegistry) {
 
+    /** 지표 태그용 채널 이름. 설정에 없는 이름은 "unknown"으로 묶는다 (인증 전 경로 값이라 그대로 쓰면 시계열이 끝없이 늘어난다). */
+    fun metricTag(channel: String): String = if (channel in properties.names) channel else "unknown"
+
     fun verify(channel: String, request: HttpServletRequest, body: String, header: String?) {
         if (channel !in properties.names) throw StayGateException(ErrorCode.UNKNOWN_CHANNEL, "알 수 없는 채널입니다: $channel")
         val result = ChannelSignature.verify(properties.secret(channel), header, request.method, request.requestURI, body, clock.instant().epochSecond)
@@ -134,7 +137,7 @@ class ChannelApiController(
         }
 
     private fun count(channel: String, operation: String, outcome: String) =
-        meterRegistry.counter("staygate.channel.requests", "channel", channel, "operation", operation, "outcome", outcome).increment()
+        meterRegistry.counter("staygate.channel.requests", "channel", verifier.metricTag(channel), "operation", operation, "outcome", outcome).increment()
 
     private fun parse(body: String?): ChannelHoldRequest {
         val request = try {

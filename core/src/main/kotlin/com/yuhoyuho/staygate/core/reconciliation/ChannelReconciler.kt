@@ -116,6 +116,8 @@ class ChannelReconciler(
         mongoTemplate.find(Query().with(Sort.by(Sort.Direction.DESC, "startedAt")).limit(limit), ReconciliationRun::class.java)
 
     private fun reconcile(channel: String, days: List<InventoryDay>): ChannelResult {
+        // 이 시각 뒤에 갱신된 전달 작업은 다시 열지 않는다 (스냅샷 뒤에 워커가 이미 반영했을 수 있다)
+        val snapshotAt = clock.nowMillis()
         val snapshot = when (val result = port.inventorySnapshot(channel)) {
             is SnapshotResult.Entries -> result.entries.associateBy { "${it.roomTypeId}:${it.date}" }
             is SnapshotResult.Failed -> {
@@ -131,7 +133,7 @@ class ChannelReconciler(
         val now = clock.nowMillis()
         days.forEach { day ->
             val key = "${day.roomTypeId}:${day.date}"
-            val available = (day.total - day.held - day.confirmed).coerceAtLeast(0)
+            val available = day.exposedAvailable()
             val exposed = snapshot[key]
             // 다시 열 때 기록할 "대상이 실제로 반영한 버전". null이면 다시 열지 않는다
             val sentVersion: Long? = when {
@@ -143,6 +145,8 @@ class ChannelReconciler(
                     lagging++
                     exposed.appliedVersion
                 }
+                // 채널이 앞서 있다: days를 읽은 뒤의 변경이 이미 반영됐다 (트래픽 중 경합). 값 비교는 같은 버전끼리만 의미가 있다
+                exposed.appliedVersion > day.version -> null
                 exposed.available != available -> {
                     corrupt++
                     log.error(
@@ -153,7 +157,7 @@ class ChannelReconciler(
                 }
                 else -> null
             }
-            if (sentVersion != null && deliveries.reopen(channel, ResourceType.INVENTORY, key, day.version, sentVersion, now)) reopened++
+            if (sentVersion != null && deliveries.reopen(channel, ResourceType.INVENTORY, key, day.version, sentVersion, now, snapshotAt)) reopened++
         }
         gauge(channel, "missing").set(missing.toLong())
         gauge(channel, "lagging").set(lagging.toLong())

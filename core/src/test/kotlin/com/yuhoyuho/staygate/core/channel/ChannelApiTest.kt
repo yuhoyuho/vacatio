@@ -8,6 +8,7 @@ import com.yuhoyuho.staygate.core.reservation.ReservationStatus
 import com.yuhoyuho.staygate.core.support.Fixtures
 import com.yuhoyuho.staygate.core.support.IntegrationTest
 import com.yuhoyuho.staygate.core.support.IntegrationTestBase
+import io.micrometer.core.instrument.MeterRegistry
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -25,7 +26,11 @@ import java.time.LocalDate
 /** 모델 A 채널 수신 API (구현 명세 6절, PLAN 5.3 "오래된 생성 웹훅 재도착 → 새 예약 0", PLAN 6절 "confirm 응답 유실"). */
 @IntegrationTest
 @AutoConfigureMockMvc
-class ChannelApiTest(@Autowired private val mockMvc: MockMvc, @Autowired private val fx: Fixtures) : IntegrationTestBase() {
+class ChannelApiTest(
+    @Autowired private val mockMvc: MockMvc,
+    @Autowired private val fx: Fixtures,
+    @Autowired private val meterRegistry: MeterRegistry,
+) : IntegrationTestBase() {
 
     private val checkIn = LocalDate.of(2026, 12, 24)
     private lateinit var quoteId: String
@@ -99,6 +104,14 @@ class ChannelApiTest(@Autowired private val mockMvc: MockMvc, @Autowired private
             status { isNotFound() }
             jsonPath("$.code") { value("UNKNOWN_CHANNEL") }
         }
+    }
+
+    @Test
+    fun `알 수 없는 채널 이름은 지표 태그로 그대로 쓰지 않는다`() {
+        (1..3).forEach { hold(channel = "random-$it") }
+
+        val tags = meterRegistry.find("staygate.channel.requests").counters().map { it.id.getTag("channel") }
+        assertThat(tags).noneMatch { it!!.startsWith("random-") }.contains("unknown")
     }
 
     @Test

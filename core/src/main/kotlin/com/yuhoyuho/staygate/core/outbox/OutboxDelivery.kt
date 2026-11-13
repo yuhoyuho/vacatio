@@ -266,30 +266,44 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
 
     /**
      * 대사가 찾은 불일치로 작업을 다시 연다 (구현 명세 7절). [sentVersion]은 대상이 실제로 반영한 버전으로 **낮출 수 있다**
-     * (대상이 상태를 잃었으면 -1). IN_FLIGHT 작업은 건드리지 않는다 (다음 주기에 다시 판단). 다시 열었으면 true.
-     * 작업이 없으면 만든다 (한 번도 바뀌지 않은 시드 재고는 outbox 이벤트가 없어 작업도 없다).
+     * (대상이 상태를 잃었으면 -1). 다시 열었으면 true. 작업이 없으면 만든다 (한 번도 바뀌지 않은 시드 재고는 outbox 이벤트가 없어 작업도 없다).
+     * - IN_FLIGHT 작업은 건드리지 않는다 (다음 주기에 다시 판단)
+     * - [snapshotAt](대사가 채널을 읽기 시작한 시각) 뒤에 갱신된 작업은 건드리지 않는다: 스냅샷 뒤에 워커가 반영을 끝냈을 수 있어
+     *   스냅샷의 버전으로 sentVersion을 낮추면 같은 버전을 불필요하게 다시 보낸다
+     * - 재시도 대기 중(PENDING)이면 시도 횟수·다음 시도 시각을 그대로 둔다: 백오프와 DLQ 상한이 30초마다 초기화되지 않게.
+     *   DONE·DLQ·새 작업만 attempts 0, 바로 시도로 바꾼다
      */
-    fun reopen(destination: String, resourceType: ResourceType, resourceKey: String, coreVersion: Long, sentVersion: Long, now: Instant): Boolean {
+    fun reopen(
+        destination: String,
+        resourceType: ResourceType,
+        resourceKey: String,
+        coreVersion: Long,
+        sentVersion: Long,
+        now: Instant,
+        snapshotAt: Instant,
+    ): Boolean {
         val nowDate = Date.from(now)
         val filter = Document(
             mapOf(
                 "destination" to destination, "resourceType" to resourceType.name, "resourceKey" to resourceKey,
                 "status" to Document("\$ne", DeliveryStatus.IN_FLIGHT.name),
+                "updatedAt" to Document("\$lte", Date.from(snapshotAt)),
             ),
         )
+        val waiting = Document("\$eq", listOf("\$status", DeliveryStatus.PENDING.name))
         val set = Document()
             .append("targetVersion", Document("\$max", listOf("\$targetVersion", coreVersion)))
             .append("sentVersion", sentVersion)
             .append("status", DeliveryStatus.PENDING.name)
-            .append("attempts", 0)
-            .append("nextAttemptAt", nowDate)
+            .append("attempts", cond(waiting, "\$attempts", 0))
+            .append("nextAttemptAt", cond(waiting, "\$nextAttemptAt", nowDate))
             .append("pendingSince", Document("\$ifNull", listOf("\$pendingSince", nowDate)))
             .append("updatedAt", nowDate)
         return try {
             mongoTemplate.getCollection(OutboxDelivery.COLLECTION).updateOne(filter, listOf(Document("\$set", set)), UpdateOptions().upsert(true))
             true
         } catch (e: MongoWriteException) {
-            // 필터가 IN_FLIGHT를 빼므로 IN_FLIGHT 문서가 있으면 upsert가 새 문서를 넣으려다 unique 충돌이 난다 → 건드리지 않음
+            // 필터가 IN_FLIGHT·스냅샷 뒤 갱신을 빼므로 그런 문서가 있으면 upsert가 새 문서를 넣으려다 unique 충돌이 난다 → 건드리지 않음
             if (e.error.category != ErrorCategory.DUPLICATE_KEY) throw e
             false
         }

@@ -18,7 +18,7 @@ import java.time.Duration
  * - Mongo는 스냅샷으로, 시뮬레이터는 그 직후에 읽는다. 트래픽 중에는 그 사이 변경만큼 불일치가 보이므로
  *   트래픽 중 표본은 비율 기록용이고, 판정은 트래픽 종료 후에 한다 (PLAN 6절)
  */
-class ChannelConvergenceCheck(private val simulatorBaseUrl: String, private val channels: List<String> = Channels.ALL) : Check {
+class ChannelConvergenceCheck(private val simulatorBaseUrl: String, val channels: List<String> = Channels.ALL) : Check {
     override val name = "channel-convergence"
 
     private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
@@ -59,6 +59,13 @@ class ChannelConvergenceCheck(private val simulatorBaseUrl: String, private val 
 
 /**
  * 실행할 검사 목록. `STAYGATE_CHANNEL_SIM_URL`이 있으면 채널 수렴 검사를 더한다 (없으면 Phase 1 동작 그대로).
+ * 검사할 채널은 `STAYGATE_CHANNELS`로 줄일 수 있다.
  */
 internal fun checksFor(env: Map<String, String>): List<Check> =
-    phase1Checks + listOfNotNull(env["STAYGATE_CHANNEL_SIM_URL"]?.takeIf { it.isNotBlank() }?.let { ChannelConvergenceCheck(it.trimEnd('/')) })
+    phase1Checks + listOfNotNull(
+        env["STAYGATE_CHANNEL_SIM_URL"]?.takeIf { it.isNotBlank() }?.let { ChannelConvergenceCheck(it.trimEnd('/'), channelsFrom(env)) },
+    )
+
+/** `STAYGATE_CHANNELS`(쉼표 구분): core의 `staygate.channels.names`를 일부만 쓸 때 같은 목록을 준다. 없으면 8개 전부. */
+private fun channelsFrom(env: Map<String, String>): List<String> =
+    env["STAYGATE_CHANNELS"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() } ?: Channels.ALL

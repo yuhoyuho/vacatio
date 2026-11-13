@@ -2,6 +2,7 @@ package com.yuhoyuho.staygate.core.reconciliation
 
 import com.yuhoyuho.staygate.contracts.channel.Channels
 import com.yuhoyuho.staygate.contracts.channel.ResourceType
+import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.delivery.DeliveryWorker
 import com.yuhoyuho.staygate.core.outbox.DeliveryStatus
 import com.yuhoyuho.staygate.core.outbox.DeliveryStore
@@ -149,6 +150,59 @@ class ChannelReconcilerTest(
 
         assertThat(result(run, "naver").corrupt).isEqualTo(1)
         assertThat(result(run, "naver").reopened).isZero()
+    }
+
+    @Test
+    fun `채널이 core 스냅샷보다 앞선 버전이면 corrupt로 세지 않고 다시 열지도 않는다`() {
+        fx.room("rt-1", checkIn, days = 1, total = 5)
+        holdOne()
+        deliverAll()
+        // 대사가 inventory_days를 읽은 뒤 새 변경(v2)이 채널에 먼저 반영된 상황 (트래픽 중 경합)
+        simulator.send("PUT", "/channels/naver/inventory/rt-1/2026-12-24", """{"commandId":"ahead","available":3,"version":2}""")
+
+        val run = reconciler.runOnce(ReconciliationTrigger.MANUAL)
+
+        assertThat(result(run, "naver")).satisfies({
+            assertThat(it.corrupt).isZero()
+            assertThat(it.lagging).isZero()
+            assertThat(it.reopened).isZero()
+        })
+    }
+
+    @Test
+    fun `재시도 대기 중인 작업을 다시 열어도 시도 횟수와 다음 시도 시각은 그대로다`() {
+        fx.room("rt-1", checkIn, days = 1, total = 5)
+        holdOne()
+        val claimed = store.claim("naver", clock.instant(), Duration.ofSeconds(30), 20).single()
+        val next = clock.nowMillis().plusSeconds(20)
+        store.fail(claimed, "cmd-1", "HTTP 500", clock.instant(), next, dlq = false)
+        clock.advance(Duration.ofSeconds(1))
+
+        val run = reconciler.runOnce(ReconciliationTrigger.MANUAL)
+
+        assertThat(result(run, "naver").missing).isEqualTo(1)
+        assertThat(job("naver", ResourceType.INVENTORY, key)).satisfies({
+            assertThat(it.status).isEqualTo(DeliveryStatus.PENDING)
+            assertThat(it.attempts).isEqualTo(1) // 백오프·DLQ 상한이 대사 때문에 초기화되지 않는다
+            assertThat(it.nextAttemptAt).isEqualTo(next)
+        })
+    }
+
+    @Test
+    fun `대사가 채널을 읽은 뒤에 갱신된 작업은 다시 열지 않는다`() {
+        fx.room("rt-1", checkIn, days = 1, total = 5)
+        val snapshotAt = clock.instant()
+        clock.advance(Duration.ofSeconds(1))
+        holdOne()
+        deliverAll() // 스냅샷 뒤에 워커가 v1을 반영하고 DONE
+
+        val reopened = store.reopen("naver", ResourceType.INVENTORY, key, coreVersion = 1, sentVersion = 0, now = clock.instant(), snapshotAt = snapshotAt)
+
+        assertThat(reopened).isFalse()
+        assertThat(job("naver", ResourceType.INVENTORY, key)).satisfies({
+            assertThat(it.status).isEqualTo(DeliveryStatus.DONE)
+            assertThat(it.sentVersion).isEqualTo(1)
+        })
     }
 
     @Test
