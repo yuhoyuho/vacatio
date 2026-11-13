@@ -20,6 +20,8 @@ enum class AggregateType { RESERVATION, INVENTORY }
  * 내용(payload)은 Phase 2 워커가 보내기 직전에 리소스의 최신 상태를 다시 읽어 만든다 (상태 기반 전송).
  * - RESERVATION: aggregateKey = reservationId, aggregateVersion = Reservation.version
  * - INVENTORY: aggregateKey = "roomTypeId:date", aggregateVersion = InventoryDay.version
+ *
+ * [dispatched]: 디스패처가 대상별 전달 작업(outbox_deliveries)으로 나눈 뒤 true로 바꾼다 (ADR 0008-1).
  */
 @Document(OutboxEvent.COLLECTION)
 data class OutboxEvent(
@@ -29,6 +31,8 @@ data class OutboxEvent(
     val aggregateVersion: Long,
     val type: String,
     val occurredAt: Instant,
+    val dispatched: Boolean = false,
+    val dispatchedAt: Instant? = null,
 ) {
     companion object {
         const val COLLECTION = "outbox_events"
@@ -40,7 +44,11 @@ class OutboxSchema {
     @Bean
     fun outboxEventsSpec() = CollectionSpec(
         OutboxEvent.COLLECTION,
-        listOf(IndexModel(Indexes.ascending("occurredAt"), IndexOptions().name("occurred_at"))),
+        listOf(
+            IndexModel(Indexes.ascending("occurredAt"), IndexOptions().name("occurred_at")),
+            // 디스패처: dispatched == false를 occurredAt 순으로
+            IndexModel(Indexes.ascending("dispatched", "occurredAt"), IndexOptions().name("dispatched_occurred_at")),
+        ),
     )
 }
 

@@ -20,4 +20,8 @@ enum class ErrorCode(val status: HttpStatus) {
     RESERVATION_NOT_FOUND(HttpStatus.NOT_FOUND),
     HOLD_EXPIRED(HttpStatus.CONFLICT),
     INVALID_TRANSITION(HttpStatus.CONFLICT),
+
+    // 채널 수신 API (구현 명세 6절)
+    INVALID_SIGNATURE(HttpStatus.UNAUTHORIZED),
+    UNKNOWN_CHANNEL(HttpStatus.NOT_FOUND),
 }

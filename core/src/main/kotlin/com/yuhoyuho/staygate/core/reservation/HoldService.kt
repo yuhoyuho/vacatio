@@ -29,7 +29,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 
-/** HOLD 요청. 객실 타입·숙박일·수량은 Quote에서 가져오고, 요청에 함께 오면 Quote와 같은지만 본다 (PLAN 5.6). */
+/**
+ * HOLD 요청. 객실 타입·숙박일·수량은 Quote에서 가져오고, 요청에 함께 오면 Quote와 같은지만 본다 (PLAN 5.6).
+ * [channel]이 있으면 채널 예약(모델 A, 구현 명세 6절)이다: [idempotencyKey]가 외부 예약 번호이고,
+ * 영구 생성 키는 (channel, externalReservationId)다. [clientId]는 표시용(`channel:{ch}`)이다.
+ */
 data class HoldCommand(
     val clientId: String,
     val idempotencyKey: String,
@@ -38,9 +42,12 @@ data class HoldCommand(
     val checkIn: LocalDate? = null,
     val checkOut: LocalDate? = null,
     val quantity: Int? = null,
+    val channel: String? = null,
 ) {
-    /** 멱등 범위는 클라이언트별이다. 다른 클라이언트가 같은 키를 써도 서로 다른 요청이다. */
-    val scope: String get() = "hold:$clientId"
+    /** 멱등 범위는 클라이언트별(채널 예약은 채널별)이다. 다른 클라이언트가 같은 키를 써도 서로 다른 요청이다. */
+    val scope: String get() = if (channel != null) "channel-hold:$channel" else "hold:$clientId"
+
+    val source: ReservationSource get() = if (channel != null) ReservationSource.CHANNEL else ReservationSource.API
 
     /** 요청 내용 해시. 클라이언트·키는 범위이므로 넣지 않는다. */
     fun requestHash(): String = RequestHasher.hash(
@@ -59,10 +66,13 @@ data class ReservationResponse(
     val priceSnapshot: PriceSnapshot,
     val expiresAt: Instant?,
     val version: Long,
+    val channel: String? = null,
+    val externalReservationId: String? = null,
 ) {
     companion object {
         fun of(r: Reservation) = ReservationResponse(
             r.reservationId, r.status, r.roomTypeId, r.checkIn, r.checkOut, r.quantity, r.quoteId, r.priceSnapshot, r.expiresAt, r.version,
+            r.channel, r.externalReservationId,
         )
     }
 }
@@ -119,7 +129,8 @@ class HoldService(
         cache.get(command.scope, command.idempotencyKey)?.let { return replay(it, requestHash) to REPLAYED }
         idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) to REPLAYED }
         // 멱등 기록이 TTL(7일)로 사라진 재시도: 견적은 이미 만료됐고 날짜는 매진일 수 있으므로 검증보다 먼저 생성 키로 찾는다
-        reservations.findByCreationKey(command.clientId, command.idempotencyKey)?.let { found ->
+        // 채널 예약도 같다: 이미 있는 externalReservationId면 상태와 관계없이(CANCELLED 포함) 새 예약을 만들지 않는다 (PLAN 5.3)
+        findByCreationKey(command)?.let { found ->
             // 예약과 멱등 기록은 함께 커밋된다. 위의 기록 조회 직후 다른 요청이 커밋했다면 기록이 이제 보인다 → 처음 응답(201)을 돌려준다
             idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) to REPLAYED }
             return existing(found, requestHash) to REPLAYED
@@ -168,9 +179,12 @@ class HoldService(
         val reservation = mongoTemplate.insert(
             Reservation(
                 reservationId = reservationId,
-                source = ReservationSource.API,
-                clientId = command.clientId,
-                creationKey = command.idempotencyKey,
+                source = command.source,
+                // 출처별 partial unique 인덱스: API는 (clientId, creationKey), 채널은 (channel, externalReservationId)만 채운다
+                clientId = command.clientId.takeIf { command.channel == null },
+                creationKey = command.idempotencyKey.takeIf { command.channel == null },
+                channel = command.channel,
+                externalReservationId = command.idempotencyKey.takeIf { command.channel != null },
                 creationRequestHash = requestHash,
                 roomTypeId = quote.roomTypeId,
                 checkIn = quote.checkIn,
@@ -197,10 +211,18 @@ class HoldService(
     /** 같은 키가 이미 커밋돼 있다. 멱등 기록이 있으면 그 응답, 없으면(TTL 만료) 생성 키로 기존 예약을 찾는다. */
     private fun resolveDuplicate(command: HoldCommand, requestHash: String): HoldResult {
         idempotency.find(command.scope, command.idempotencyKey)?.let { return replayRecord(it, requestHash, cacheIt = true) }
-        val existing = reservations.findByCreationKey(command.clientId, command.idempotencyKey)
+        val existing = findByCreationKey(command)
             ?: throw StayGateException(ErrorCode.RETRY_LATER, "중복 요청을 확인하지 못했습니다. 잠시 후 다시 시도하세요")
         return existing(existing, requestHash)
     }
+
+    /** 출처별 영구 생성 키: API는 (clientId, creationKey), 채널은 (channel, externalReservationId). */
+    private fun findByCreationKey(command: HoldCommand): Reservation? =
+        if (command.channel != null) {
+            reservations.findByExternalId(command.channel, command.idempotencyKey)
+        } else {
+            reservations.findByCreationKey(command.clientId, command.idempotencyKey)
+        }
 
     /** 생성 키로 찾은 기존 예약. 처음 응답은 남아 있지 않으므로 200 + 현재 상태를 돌려준다 (API 문서에 7일 보장으로 명시). */
     private fun existing(reservation: Reservation, requestHash: String): HoldResult {

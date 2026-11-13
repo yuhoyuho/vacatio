@@ -1,0 +1,66 @@
+package com.yuhoyuho.staygate.core.delivery
+
+import com.yuhoyuho.staygate.contracts.channel.ResourceType
+import com.yuhoyuho.staygate.core.inventory.InventoryDay
+import com.yuhoyuho.staygate.core.outbox.OutboxDelivery
+import com.yuhoyuho.staygate.core.reservation.Reservation
+import org.springframework.data.mongodb.core.MongoTemplate
+import org.springframework.data.mongodb.core.query.Criteria
+import org.springframework.data.mongodb.core.query.Query
+import org.springframework.stereotype.Component
+
+/** 보내기 직전에 읽은 리소스의 최신 상태 (상태 기반 전송, ADR 0003-4). */
+sealed interface LatestState {
+    val version: Long
+
+    data class Inventory(val roomTypeId: String, val date: String, val available: Int, override val version: Long) : LatestState
+
+    data class Reservation(
+        val reservationId: String,
+        val externalReservationId: String?,
+        val status: String,
+        override val version: Long,
+    ) : LatestState
+}
+
+/**
+ * 커밋된 최신 상태를 읽는다. 트랜잭션은 필요 없다: 읽은 뒤에 바뀌면 그 변경의 outbox 이벤트가 작업을 다시 연다.
+ * 노출 재고는 [InventoryDay.exposedAvailable] (ADR 0008-8).
+ */
+@Component
+class DeliveryStateReader(private val mongoTemplate: MongoTemplate) {
+
+    /** 잡은 작업들의 최신 상태를 종류마다 쿼리 한 번으로 읽는다. 키: deliveryJobId. 리소스가 없으면 값이 없다. */
+    fun latestAll(jobs: List<OutboxDelivery>): Map<String, LatestState> {
+        val result = mutableMapOf<String, LatestState>()
+        val inventoryJobs = jobs.filter { it.resourceType == ResourceType.INVENTORY }
+        if (inventoryJobs.isNotEmpty()) {
+            val keys = inventoryJobs.map { split(it.resourceKey) }.distinct()
+            val days = mongoTemplate.find(
+                Query(Criteria().orOperator(keys.map { (rt, date) -> Criteria.where("roomTypeId").`is`(rt).and("date").`is`(date) })),
+                InventoryDay::class.java,
+            ).associateBy { "${it.roomTypeId}:${it.date}" }
+            inventoryJobs.forEach { job ->
+                days[job.resourceKey]?.let { result[job.deliveryJobId] = it.toState() }
+            }
+        }
+        val reservationJobs = jobs.filter { it.resourceType == ResourceType.RESERVATION }
+        if (reservationJobs.isNotEmpty()) {
+            val found = mongoTemplate.find(
+                Query(Criteria.where("_id").`in`(reservationJobs.map { it.resourceKey })),
+                Reservation::class.java,
+            ).associateBy { it.reservationId }
+            reservationJobs.forEach { job -> found[job.resourceKey]?.let { result[job.deliveryJobId] = it.toState() } }
+        }
+        return result
+    }
+
+    private fun split(resourceKey: String): Pair<String, String> {
+        val i = resourceKey.lastIndexOf(':')
+        return resourceKey.substring(0, i) to resourceKey.substring(i + 1)
+    }
+
+    private fun InventoryDay.toState() = LatestState.Inventory(roomTypeId, date, exposedAvailable(), version)
+
+    private fun Reservation.toState() = LatestState.Reservation(reservationId, externalReservationId, status.name, version)
+}

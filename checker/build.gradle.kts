@@ -7,6 +7,8 @@ plugins {
 // ADR 0005: core에 의존하지 않는다. Mongo 드라이버만 쓴다.
 dependencies {
     implementation(libs.mongodb.driver.sync)
+    // 채널 목록(Channels)만 쓴다. contracts는 Spring 의존성이 없어 독립성(ADR 0005)과 충돌하지 않는다 (ADR 0008-10)
+    implementation(project(":contracts"))
 
     testImplementation(libs.testcontainers.junit.jupiter)
     testImplementation(libs.testcontainers.mongodb)

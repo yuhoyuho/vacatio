@@ -20,6 +20,9 @@ data class InventoryDay(
     val confirmed: Int,
     val version: Long,
 ) {
+    /** 채널에 노출하는 재고. 모델 A에서는 모든 채널이 같은 값이다 (ADR 0008-8). 전달 워커와 대사가 이 정의 하나를 쓴다. */
+    fun exposedAvailable(): Int = (total - held - confirmed).coerceAtLeast(0)
+
     companion object {
         const val COLLECTION = "inventory_days"
     }
