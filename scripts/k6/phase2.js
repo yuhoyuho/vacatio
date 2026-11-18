@@ -11,6 +11,7 @@ const ROOMS = (__ENV.ROOM_TYPES || '').split(',').filter((r) => r);
 const START = __ENV.START_DATE; // yyyy-MM-dd
 const DAYS = parseInt(__ENV.DAYS || '30', 10);
 const DIRECT_RATIO = parseFloat(__ENV.DIRECT_RATIO || '0.1');
+const CANCEL_RATIO = parseFloat(__ENV.CANCEL_RATIO || '0.2');
 const CHANNELS = ['naver', 'yanolja', 'yeogi', 'airbnb', 'booking', 'agoda', 'expedia', 'trip'];
 
 const anomalies = new Counter('booking_anomalies');
@@ -45,11 +46,12 @@ function stay() {
   return { checkIn, checkOut: addDays(checkIn, nights) };
 }
 
+/** HOLD만 20%, 확정 후 취소 CANCEL_RATIO(기본 20%), 나머지 확정. wide 프로파일은 취소를 늘려 매진을 늦춘다. */
 function action() {
   const r = Math.random();
-  if (r < 0.6) return 'CONFIRM';
-  if (r < 0.8) return 'HOLD_ONLY';
-  return 'CONFIRM_THEN_CANCEL';
+  if (r < 0.2) return 'HOLD_ONLY';
+  if (r < 0.2 + CANCEL_RATIO) return 'CONFIRM_THEN_CANCEL';
+  return 'CONFIRM';
 }
 
 /** core 공개 API 직접 호출 (API 예약). 결과 판정은 검사기가 한다. */

@@ -67,6 +67,33 @@ class DeliveryMetricsTest(
     }
 
     @Test
+    fun `전파 지연을 디스패치·작업 대기·전송·기록·배치 단계로 나눠 남긴다`() {
+        fx.room("rt-1", checkIn, days = 1, total = 5)
+        fun timer(name: String, vararg tags: String) = meterRegistry.find(name).tags(*tags).timer()
+        fun count(name: String, vararg tags: String) = timer(name, *tags)?.count() ?: 0L
+        val lag = count("staygate.outbox.dispatch.lag")
+        val claimDelay = count("staygate.delivery.claim.delay", "destination", "naver")
+        val send = count("staygate.delivery.send", "destination", "naver")
+        val store = count("staygate.delivery.store", "destination", "naver", "op", "complete")
+        val batch = count("staygate.delivery.batch", "destination", "naver")
+
+        holdOne()
+        clock.advance(Duration.ofMillis(300)) // 이벤트 발생 0.3초 뒤 디스패치
+        dispatcher.runOnce()
+        clock.advance(Duration.ofMillis(500)) // 그 0.5초 뒤 워커가 가져감
+        worker.runOnce("naver")
+
+        assertThat(count("staygate.outbox.dispatch.lag") - lag).isEqualTo(2) // 예약 1 + 재고 1
+        assertThat(timer("staygate.outbox.dispatch.lag")!!.max(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(300.0)
+        // naver 작업은 재고 1건(API 예약은 채널 대상이 없다). 대기 = 변경 발생부터 가져갈 때까지
+        assertThat(count("staygate.delivery.claim.delay", "destination", "naver") - claimDelay).isEqualTo(1)
+        assertThat(timer("staygate.delivery.claim.delay", "destination", "naver")!!.max(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(800.0)
+        assertThat(count("staygate.delivery.send", "destination", "naver") - send).isEqualTo(1)
+        assertThat(count("staygate.delivery.store", "destination", "naver", "op", "complete") - store).isEqualTo(1)
+        assertThat(count("staygate.delivery.batch", "destination", "naver") - batch).isEqualTo(1)
+    }
+
+    @Test
     fun `실패와 DLQ도 결과 태그로 센다`() {
         fx.room("rt-1", checkIn, days = 1, total = 5)
         val failed = counter("staygate.delivery.attempts", "destination", "naver", "outcome", "failed")

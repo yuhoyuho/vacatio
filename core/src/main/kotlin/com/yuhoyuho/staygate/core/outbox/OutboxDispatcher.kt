@@ -6,6 +6,7 @@ import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.reservation.Reservation
 import com.yuhoyuho.staygate.core.reservation.ReservationSource
 import io.micrometer.core.instrument.MeterRegistry
+import io.micrometer.core.instrument.Timer
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.domain.Sort
@@ -16,6 +17,7 @@ import org.springframework.data.mongodb.core.query.Update
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import java.time.Clock
+import java.time.Duration
 
 /**
  * fan-out 디스패처 (ADR 0008-1, 구현 명세 4.1). 도메인 트랜잭션 밖에서 outbox 이벤트를 대상별 전달 작업으로 나눈다.
@@ -32,6 +34,8 @@ class OutboxDispatcher(
     private val clock: Clock,
     @Value("\${staygate.outbox.dispatch-batch-size:100}") private val batchSize: Int,
 ) {
+    private val dispatchLag = Timer.builder("staygate.outbox.dispatch.lag").publishPercentileHistogram().register(meterRegistry)
+
     @Scheduled(fixedDelayString = "\${staygate.outbox.dispatch-interval:100ms}")
     fun scheduled() {
         // 배치가 가득 차 있으면 쌓인 이벤트가 더 있다 → 다음 주기를 기다리지 않고 이어서 처리한다 (상한 있음)
@@ -50,6 +54,8 @@ class OutboxDispatcher(
         )
         if (events.isEmpty()) return 0
         val now = clock.nowMillis()
+        // 단계별 지연 (Phase 3 U0): 이벤트 발생 → 디스패처가 읽음
+        events.forEach { dispatchLag.record(Duration.between(it.occurredAt, now).coerceAtLeast(Duration.ZERO)) }
         // 예약 이벤트의 대상(소유 채널)을 정하려면 예약 문서가 필요하다 → 배치마다 $in 한 번으로 읽는다 (건마다 읽으면 디스패치 지연 p50 0.7초)
         val owners = reservationOwners(events.filter { it.aggregateType == AggregateType.RESERVATION }.map { it.aggregateKey }.distinct())
         val changes = events.groupBy { it.aggregateType to it.aggregateKey }.flatMap { (resource, group) ->

@@ -10,7 +10,9 @@
 #   kill-worker  트래픽 중 core 프로세스를 강제 종료(kill -9)했다가 재시작 → 유실 0(수렴)·중복 적용 0
 #
 # 전제: Mongo(rs0)·Redis가 떠 있다 (docker compose -f infra/docker-compose.yml up -d mongo redis [prometheus])
-# 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT
+# 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT PROFILE
+#   PROFILE=default  객실 타입 5 × 30일 × 재고 10 (Phase 2 기준, 매진이 빨리 온다)
+#   PROFILE=wide     객실 타입 20 × 60일 × 재고 20, 확정 후 취소 40% (매진 비율을 낮춘 프로파일, ADR 0009)
 # 주의: 실험 DB의 문서를 모두 지운다 (EXPERIMENT_RESET=0이면 지우지 않음). 로컬 8080은 다른 앱이 쓸 수 있어 core 기본 포트는 18080.
 set -euo pipefail
 
@@ -22,9 +24,16 @@ vus="${VUS:-50}"
 duration="${DURATION:-10m}"
 core_port="${CORE_PORT:-18080}"
 sim_port="${SIM_PORT:-8081}"
-room_count="${ROOM_TYPES:-5}"
-days="${DAYS:-30}"
-total="${TOTAL:-10}"
+profile="${PROFILE:-default}"
+case "$profile" in
+    default) d_rooms=5; d_days=30; d_total=10; d_cancel=0.2 ;;
+    wide) d_rooms=20; d_days=60; d_total=20; d_cancel=0.4 ;;
+    *) echo "알 수 없는 프로파일: $profile" >&2; exit 2 ;;
+esac
+room_count="${ROOM_TYPES:-$d_rooms}"
+days="${DAYS:-$d_days}"
+total="${TOTAL:-$d_total}"
+cancel_ratio="${CANCEL_RATIO:-$d_cancel}"
 start_date="${START_DATE:-2027-01-04}"
 converge_limit="${CONVERGE_LIMIT:-120}"
 k6_image="${K6_IMAGE:-grafana/k6:0.54.0}"
@@ -86,22 +95,26 @@ run_checker() {
     return $code
 }
 
-# 전파 지연 히스토그램 버킷 (core /actuator/prometheus)
-scrape_buckets() { curl -fs "$core/actuator/prometheus" | grep '^staygate_delivery_propagation_seconds_bucket' || true; }
+# 지연 히스토그램 버킷 (core /actuator/prometheus): 전파 지연과 단계별 지연 (Phase 3 U0)
+scrape_buckets() { curl -fs "$core/actuator/prometheus" | grep -E '^staygate_[a-z_]+_seconds_bucket' || true; }
 
-# 두 스크레이프의 차이로 채널별·전체 p95 (초, 버킷 상한). 결과: "all=0.25(n=..) naver=0.3(n=..) ..."
+# 두 스크레이프의 차이로 대상별·전체 p95 (초, 버킷 상한). $3 = 지표 이름(기본 전파 지연)
+# 결과: "all=0.25(n=..) naver=0.3(n=..) ..." (op 태그가 있으면 "naver/complete=..", 대상 태그가 없으면 all만)
 p95_from() {
-    awk '
+    awk -v metric="${3:-staygate_delivery_propagation}" '
         function parse(line,   d, le) {
-            match(line, /destination="[^"]*"/); d = substr(line, RSTART + 13, RLENGTH - 14)
+            d = "all"
+            if (match(line, /destination="[^"]*"/)) d = substr(line, RSTART + 13, RLENGTH - 14)
+            if (match(line, /op="[^"]*"/)) d = d "/" substr(line, RSTART + 4, RLENGTH - 5)
             match(line, /le="[^"]*"/); le = substr(line, RSTART + 4, RLENGTH - 5)
             return d SUBSEP le SUBSEP $NF
         }
+        index($0, metric "_seconds_bucket{") != 1 { next }
         FNR == NR { split(parse($0), p, SUBSEP); before[p[1], p[2]] = p[3]; next }
         {
             split(parse($0), p, SUBSEP); d = p[1]; le = p[2]
             delta = p[3] - before[d, le]
-            cnt[d, le] += delta; cnt["all", le] += delta
+            cnt[d, le] += delta; if (d != "all") cnt["all", le] += delta
             dests[d] = 1; dests["all"] = 1; les[le] = 1
         }
         END {
@@ -116,7 +129,7 @@ p95_from() {
         }' "$1" "$2"
 }
 
-log "모드=$mode VUS=$vus 기간=$duration core=$core sim=$sim 결과=$out"
+log "모드=$mode 프로파일=$profile VUS=$vus 기간=$duration core=$core sim=$sim 결과=$out"
 
 [ -z "${CI:-}" ] && . "$root/scripts/env.sh" >/dev/null
 "$root/gradlew" -p "$root" -q :core:bootJar :channel-simulator:bootJar :checker:installDist
@@ -169,7 +182,7 @@ log "k6 시작 ($k6_image)"
 MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
     -v "$(hostpath "$root/scripts/k6"):/scripts:ro" -v "$(hostpath "$out"):/out" \
     -e SIM_URL="http://host.docker.internal:$sim_port" -e CORE_URL="http://host.docker.internal:$core_port" \
-    -e ROOM_TYPES="$rooms" -e START_DATE="$start_date" -e DAYS="$days" -e VUS="$vus" -e DURATION="$duration" \
+    -e ROOM_TYPES="$rooms" -e START_DATE="$start_date" -e DAYS="$days" -e VUS="$vus" -e DURATION="$duration" -e CANCEL_RATIO="$cancel_ratio" \
     "$k6_image" run --quiet /scripts/phase2.js > "$out/k6.log" 2>&1 &
 k6_pid=$!
 echo $k6_pid >> "$pids_file"
@@ -215,6 +228,9 @@ final_code=0
 run_checker "$out/checker-final.txt" || final_code=$?
 scrape_buckets > "$out/buckets-after.txt"
 p95="$(p95_from "$out/buckets-before.txt" "$out/buckets-after.txt")"
+# 단계별 p95 (Phase 3 U0): 디스패치 지연 / 작업 대기(디스패치 포함) / 전송 / 완료·실패 기록 / 배치 1회 (전 채널 합산)
+stage_p95() { p95_from "$out/buckets-before.txt" "$out/buckets-after.txt" "$1" | tr ' ' '\n' | grep -E '^all=' | tr -d '\n' || true; }
+stages="dispatchLag:$(stage_p95 staygate_outbox_dispatch_lag) claimDelay:$(stage_p95 staygate_delivery_claim_delay) send:$(stage_p95 staygate_delivery_send) store:$(stage_p95 staygate_delivery_store) batch:$(stage_p95 staygate_delivery_batch)"
 stats="$(curl -fs "$sim/admin/stats")"
 echo "$stats" > "$out/sim-stats.json"
 dup_applies=$(echo "$stats" | grep -o '"duplicateApplies":[0-9]*' | awk -F: '{s += $2} END {print s + 0}')
@@ -224,6 +240,16 @@ mismatch_samples=$(awk -F'\t' 'NR > 1 && $3 > 0' "$samples" | wc -l | tr -d ' ')
 over_samples=$(awk -F'\t' 'NR > 1 && $4 > 0' "$samples" | wc -l | tr -d ' ')
 curl -fs "$core/actuator/prometheus" > "$out/core-metrics.txt" || true
 curl -fs "$sim/actuator/prometheus" > "$out/sim-metrics.txt" || true
+# Mongo 명령별 평균·누적 상위 10개 (core 드라이버 지표, 프로세스 시작부터 누적. kill-worker는 재시작 뒤 구간만)
+awk '
+    /^mongodb_driver_commands_seconds_(count|sum)\{/ && /status="SUCCESS"/ {
+        match($0, /collection="[^"]*"/); c = substr($0, RSTART + 12, RLENGTH - 13)
+        match($0, /command="[^"]*"/); m = substr($0, RSTART + 9, RLENGTH - 10)
+        k = c " " m
+        if ($0 ~ /_count\{/) n[k] += $NF; else t[k] += $NF
+    }
+    END { for (k in n) if (n[k] > 0) printf "%-45s n=%8d avg=%7.1fms total=%8.1fs\n", k, n[k], 1000 * t[k] / n[k], t[k] }
+' "$out/core-metrics.txt" | sort -t= -k4 -rn | head -10 > "$out/mongo-commands.txt" || true
 prom_buckets="n/a"
 if curl -fs "http://localhost:9090/-/ready" >/dev/null 2>&1; then
     prom_buckets=$(curl -fs "http://localhost:9090/api/v1/query?query=count(staygate_delivery_propagation_seconds_bucket)" | grep -o '"[0-9]*"\]' | tr -d '"]' || echo 0)
@@ -236,12 +262,16 @@ cat > "$out/result.json" <<EOF
   "convergedAfterSeconds": "${converged:-not within ${converge_limit}s}",
   "finalCheckerExitCode": $final_code, "finalViolations": "$(violations_by_check "$out/checker-final.txt")",
   "samplesDuringTraffic": $sample_count, "samplesWithChannelMismatch": $mismatch_samples, "samplesWithOverConfirm": $over_samples,
+  "profile": "$profile", "cancelRatio": $cancel_ratio,
   "propagationP95Seconds": "$p95",
+  "stageP95Seconds": "$stages",
   "simulatorDuplicateApplies": $dup_applies,
   "prometheusPropagationBucketSeries": "$prom_buckets"
 }
 EOF
 tee -a "$out/run.log" < "$out/result.json"
+log "Mongo 명령 누적 상위 10개 (core)"
+tee -a "$out/run.log" < "$out/mongo-commands.txt"
 
 # 판정
 [ "$final_code" -eq 0 ] || fail "최종 검사기 위반(또는 판정 불가 $final_code): $(violations_by_check "$out/checker-final.txt")"

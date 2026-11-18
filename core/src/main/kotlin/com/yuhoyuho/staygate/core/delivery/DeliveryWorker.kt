@@ -25,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
@@ -69,6 +70,7 @@ class DeliveryWorker(
     private val senders = ConcurrentHashMap<String, ExecutorService>()
     private val running = ConcurrentHashMap<String, AtomicBoolean>()
     private val propagation = ConcurrentHashMap<String, Timer>()
+    private val stages = ConcurrentHashMap<String, Timer>()
 
     @Scheduled(fixedDelayString = "\${staygate.delivery.interval:100ms}")
     fun scheduled() = dispatchAll()
@@ -101,8 +103,20 @@ class DeliveryWorker(
 
     /** [destination]의 보낼 작업을 잡아 보낸다. 처리한 작업 수. */
     fun runOnce(destination: String): Int {
-        val jobs = store.claim(destination, clock.nowMillis(), lease, batchSize)
+        val started = System.nanoTime()
+        val claimedAt = clock.nowMillis()
+        val jobs = store.claim(destination, claimedAt, lease, batchSize)
         if (jobs.isEmpty()) return 0
+        // 단계별 지연 (Phase 3 U0): 반영 대기 시작(pendingSince) → 워커가 가져감. 디스패치 지연을 포함한다
+        jobs.forEach { job -> job.pendingSince?.let { stage("staygate.delivery.claim.delay", destination).record(Duration.between(it, claimedAt).coerceAtLeast(Duration.ZERO)) } }
+        try {
+            return sendAll(destination, jobs)
+        } finally {
+            stage("staygate.delivery.batch", destination).record(System.nanoTime() - started, TimeUnit.NANOSECONDS)
+        }
+    }
+
+    private fun sendAll(destination: String, jobs: List<OutboxDelivery>): Int {
         // 보낼 상태는 배치 단위로 한 번에 읽는다 (리소스 종류마다 쿼리 1번)
         val readAt = clock.nowMillis()
         val latest = reader.latestAll(jobs)
@@ -139,7 +153,7 @@ class DeliveryWorker(
             return
         }
         val commandId = CommandIds.of(job.destination, job.resourceType, job.resourceKey, latest.version)
-        val result = send(job.destination, latest, commandId)
+        val result = timed(stage("staygate.delivery.send", job.destination)) { send(job.destination, latest, commandId) }
         when (result) {
             is SendResult.Acknowledged -> {
                 val outcome = when {
@@ -154,7 +168,8 @@ class DeliveryWorker(
                 val attempts = job.attempts + 1
                 val dlq = !result.kind.retryable || attempts >= maxAttempts
                 val next = if (dlq) now else now.plus(backoff.delay(attempts))
-                if (!store.fail(job, commandId, result.detail, now, next, dlq)) count(job.destination, "lease_lost")
+                val recorded = timed(stage("staygate.delivery.store", job.destination, "fail")) { store.fail(job, commandId, result.detail, now, next, dlq) }
+                if (!recorded) count(job.destination, "lease_lost")
                 count(job.destination, if (dlq) "dlq" else if (result.kind == FailureKind.TIMEOUT) "timeout" else "failed")
                 if (dlq) log.warn("전달 DLQ deliveryJobId={} {} {} attempts={} {}", job.deliveryJobId, job.destination, job.resourceKey, attempts, result.detail)
             }
@@ -172,7 +187,7 @@ class DeliveryWorker(
 
     private fun finish(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, outcome: String, readAt: Instant? = null) {
         val now = clock.nowMillis()
-        val before = store.complete(job, confirmedVersion, commandId, now, readAt ?: now)
+        val before = timed(stage("staygate.delivery.store", job.destination, "complete")) { store.complete(job, confirmedVersion, commandId, now, readAt ?: now) }
         if (before == null) {
             count(job.destination, "lease_lost")
             return
@@ -186,6 +201,20 @@ class DeliveryWorker(
             Timer.builder("staygate.delivery.propagation").tag("destination", it).publishPercentileHistogram().register(meterRegistry)
         }
         timer.record(Duration.between(since, now).coerceAtLeast(Duration.ZERO))
+    }
+
+    /** 단계별 지연 타이머 (Phase 3 U0). p95를 실험 스크립트가 버킷으로 계산하므로 히스토그램을 노출한다. */
+    private fun stage(name: String, destination: String, op: String? = null): Timer = stages.computeIfAbsent("$name|$destination|$op") {
+        Timer.builder(name).tag("destination", destination).apply { op?.let { tag("op", it) } }.publishPercentileHistogram().register(meterRegistry)
+    }
+
+    private inline fun <T> timed(timer: Timer, block: () -> T): T {
+        val started = System.nanoTime()
+        try {
+            return block()
+        } finally {
+            timer.record(System.nanoTime() - started, TimeUnit.NANOSECONDS)
+        }
     }
 
     private fun count(destination: String, outcome: String) =
