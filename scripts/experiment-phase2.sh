@@ -13,6 +13,7 @@
 # 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT PROFILE SKIP_BUILD
 #   PROFILE=default  객실 타입 5 × 30일 × 재고 10 (Phase 2 기준, 매진이 빨리 온다)
 #   PROFILE=wide     객실 타입 20 × 60일 × 재고 20, 확정 후 취소 40% (매진 비율을 낮춘 프로파일, ADR 0009)
+#   CORE_ARGS="--staygate.outbox.dispatch-batch-size=300 ..."  core에 넘길 설정 (설정 비교 실험용)
 # 주의: 실험 DB의 문서를 모두 지운다 (EXPERIMENT_RESET=0이면 지우지 않음). 로컬 8080은 다른 앱이 쓸 수 있어 core 기본 포트는 18080.
 set -euo pipefail
 
@@ -70,7 +71,7 @@ wait_up() {
 start_core() {
     java -jar "$core_jar" --server.port="$core_port" \
         --staygate.channels.base-url="$sim" \
-        --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" \
+        --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" ${CORE_ARGS:-} \
         >> "$out/core.log" 2>&1 &
     echo $! > "$out/core.pid"
     echo $! >> "$pids_file"
@@ -267,7 +268,7 @@ cat > "$out/result.json" <<EOF
   "convergedAfterSeconds": "${converged:-not within ${converge_limit}s}",
   "finalCheckerExitCode": $final_code, "finalViolations": "$(violations_by_check "$out/checker-final.txt")",
   "samplesDuringTraffic": $sample_count, "samplesWithChannelMismatch": $mismatch_samples, "samplesWithOverConfirm": $over_samples,
-  "profile": "$profile", "cancelRatio": $cancel_ratio,
+  "profile": "$profile", "cancelRatio": $cancel_ratio, "coreArgs": "${CORE_ARGS:-}",
   "propagationP95Seconds": "$p95",
   "stageP95Seconds": "$stages",
   "dispatchStepP95Seconds": "$dispatch_steps", "dispatchAvgEventsPerRound": "$dispatch_avg_events",
