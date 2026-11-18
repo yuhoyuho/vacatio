@@ -11,6 +11,7 @@ import com.yuhoyuho.staygate.core.outbox.OutboxWriter
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Timer
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.DisposableBean
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.domain.Sort
 import org.springframework.data.mongodb.core.FindAndModifyOptions
@@ -25,6 +26,8 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /** PLAN 5.2 상태 머신 허용표. 서비스의 조건부 갱신이 이 표의 일부를 구현한다. */
 object ReservationTransitions {
@@ -150,7 +153,18 @@ class ExpiryWorker(
     private val clock: Clock,
     @Value("\${staygate.expiry.batch-size:100}") private val batchSize: Int,
     @Value("\${staygate.expiry.failure-backoff:1m}") private val failureBackoff: Duration,
-) {
+    @Value("\${staygate.expiry.parallelism:4}") private val parallelism: Int = 4,
+) : DisposableBean {
+    /**
+     * 객실 타입별 묶음을 병렬로 만료한다 (Phase 3 U0). 한 건씩 차례로 하면 만료가 몰릴 때 만료 지연 p95가 11~16초였다.
+     * 같은 객실 타입은 한 묶음 안에서 차례로 처리한다: 같은 재고 문서를 동시에 바꾸면 쓰기 충돌 재시도가 소진될 수 있다.
+     */
+    private val pool = Executors.newFixedThreadPool(parallelism.coerceAtLeast(1)) { r -> Thread(r, "hold-expiry").apply { isDaemon = true } }
+
+    override fun destroy() {
+        pool.shutdownNow()
+    }
+
     /**
      * 만료에 실패한 예약 → 다시 시도할 시각. 실패한 예약이 expiresAt 순 배치의 앞자리를 계속 차지해
      * 뒤의 HOLD가 영영 만료되지 않는 일을 막는다 (코드 리뷰 #1). 단일 인스턴스 MVP라 메모리에 둔다.
@@ -174,22 +188,24 @@ class ExpiryWorker(
             ).with(Sort.by("expiresAt")).limit(batchSize),
             Reservation::class.java,
         )
-        var expired = 0
-        due.forEach { reservation ->
-            try {
-                if (transitions.expire(reservation.reservationId, now)) {
-                    expired++
-                    // 만료 예정 시각 → 실제 만료 커밋까지 (ADR 0010-1). 배치를 차례로 처리하는 지연이 여기 드러난다
-                    reservation.expiresAt?.let { expiryLag.record(Duration.between(it, clock.nowMillis()).coerceAtLeast(Duration.ZERO)) }
-                }
-            } catch (e: Exception) {
-                retryAt[reservation.reservationId] = now.plus(failureBackoff)
-                meterRegistry.counter("staygate.hold.expire.failures").increment()
-                log.error("HOLD 만료 실패, {} 뒤 다시 시도 reservationId={}", failureBackoff, reservation.reservationId, e)
-            }
+        val expired = AtomicInteger()
+        due.groupBy { it.roomTypeId }.values
+            .map { group -> pool.submit { group.forEach { if (expireOne(it, now)) expired.incrementAndGet() } } }
+            .forEach { it.get() }
+        if (expired.get() > 0) meterRegistry.counter("staygate.hold.expired").increment(expired.get().toDouble())
+        return expired.get()
+    }
+
+    private fun expireOne(reservation: Reservation, now: Instant): Boolean = try {
+        transitions.expire(reservation.reservationId, now).also { done ->
+            // 만료 예정 시각 → 실제 만료 커밋까지 (ADR 0010-1). 배치를 처리하는 지연이 여기 드러난다
+            if (done) reservation.expiresAt?.let { expiryLag.record(Duration.between(it, clock.nowMillis()).coerceAtLeast(Duration.ZERO)) }
         }
-        if (expired > 0) meterRegistry.counter("staygate.hold.expired").increment(expired.toDouble())
-        return expired
+    } catch (e: Exception) {
+        retryAt[reservation.reservationId] = now.plus(failureBackoff)
+        meterRegistry.counter("staygate.hold.expire.failures").increment()
+        log.error("HOLD 만료 실패, {} 뒤 다시 시도 reservationId={}", failureBackoff, reservation.reservationId, e)
+        false
     }
 
     private companion object {

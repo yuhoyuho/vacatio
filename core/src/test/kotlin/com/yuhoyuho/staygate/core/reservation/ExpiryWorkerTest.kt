@@ -1,6 +1,7 @@
 package com.yuhoyuho.staygate.core.reservation
 
 import com.yuhoyuho.staygate.core.common.time.nowMillis
+import com.yuhoyuho.staygate.core.inventory.LedgerTransition
 import com.yuhoyuho.staygate.core.support.Fixtures
 import com.yuhoyuho.staygate.core.support.IntegrationTest
 import com.yuhoyuho.staygate.core.support.IntegrationTestBase
@@ -77,6 +78,24 @@ class ExpiryWorkerTest(
         assertThat(expiryEvents.map { it.type }).contains(ReservationStatus.EXPIRED.name)
         assertThat(expiryEvents.map { it.occurredAt }).containsOnly(clock.nowMillis())
         assertThat(fx.reservations().single { it.reservationId == id }.status).isEqualTo(ReservationStatus.EXPIRED)
+    }
+
+    @Test
+    fun `만료 대상을 병렬로 처리해도 모두 한 번씩 만료되고 재고는 정확히 돌아온다`() {
+        // 같은 날짜·객실 타입 8건: 병렬 만료가 같은 재고 문서를 동시에 바꿔 쓰기 충돌·재시도가 난다 (ADR 0010, U0)
+        fx.room("hot", day, days = 1, total = 8)
+        val quoteIds = (1..8).map { fx.quote("hot", day, day.plusDays(1)).quoteId }
+        quoteIds.forEachIndexed { i, q -> holds.hold(HoldCommand("c1", "k-$i", q)) }
+        clock.advance(Duration.ofMinutes(15))
+        val worker = ExpiryWorker(mongoTemplate, transitions, meterRegistry, clock, batchSize = 100, failureBackoff = Duration.ofMinutes(1), parallelism = 4)
+
+        assertThat(worker.runOnce()).isEqualTo(8)
+
+        assertThat(fx.reservations()).hasSize(8).allSatisfy { assertThat(it.status).isEqualTo(ReservationStatus.EXPIRED) }
+        assertThat(fx.day("hot", day).held).isZero()
+        assertThat(fx.ledger("hot").count { it.transition == LedgerTransition.EXPIRE }).isEqualTo(8)
+        assertThat(fx.outbox().count { it.type == ReservationStatus.EXPIRED.name }).isEqualTo(8)
+        worker.destroy()
     }
 
     @Test
