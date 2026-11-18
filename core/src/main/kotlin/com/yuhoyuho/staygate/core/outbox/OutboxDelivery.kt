@@ -2,7 +2,6 @@ package com.yuhoyuho.staygate.core.outbox
 
 import com.mongodb.ErrorCategory
 import com.mongodb.MongoBulkWriteException
-import com.mongodb.MongoWriteException
 import com.mongodb.client.model.BulkWriteOptions
 import com.mongodb.client.model.UpdateOneModel
 import com.mongodb.client.model.IndexModel
@@ -56,6 +55,9 @@ data class Failed(
     val nextAttemptAt: Instant,
     val dlq: Boolean,
 ) : DeliveryOutcome
+
+/** 대사가 다시 열 키 하나 (DeliveryStore.reopenAll). [sentVersion]은 대상이 실제로 반영한 버전 (상태를 잃었으면 -1). */
+data class Reopen(val resourceKey: String, val coreVersion: Long, val sentVersion: Long)
 
 /** 대상 하나에 합칠 변경 하나 (디스패처 → DeliveryStore.enqueueAll). */
 data class DeliveryChange(
@@ -323,31 +325,42 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
         sentVersion: Long,
         now: Instant,
         snapshotAt: Instant,
-    ): Boolean {
+    ): Boolean = reopenAll(destination, resourceType, listOf(Reopen(resourceKey, coreVersion, sentVersion)), now, snapshotAt) == 1
+
+    /**
+     * [reopen]을 대상 하나의 여러 키에 대해 순서 없는 bulk 한 번으로 한다 (ADR 0010-4). 다시 연 작업 수를 돌려준다.
+     * 조건과 결과 의미는 [reopen]과 같다: 필터가 IN_FLIGHT·스냅샷 뒤 갱신을 빼므로 그런 문서가 있으면 upsert가 새 문서를
+     * 넣으려다 unique 충돌이 난다 → 그 키는 건드리지 않은 것으로 센다. 순서가 없으므로 한 키의 충돌이 다른 키를 막지 않는다.
+     */
+    fun reopenAll(destination: String, resourceType: ResourceType, items: List<Reopen>, now: Instant, snapshotAt: Instant): Int {
+        if (items.isEmpty()) return 0
         val nowDate = Date.from(now)
-        val filter = Document(
-            mapOf(
-                "destination" to destination, "resourceType" to resourceType.name, "resourceKey" to resourceKey,
-                "status" to Document("\$ne", DeliveryStatus.IN_FLIGHT.name),
-                "updatedAt" to Document("\$lte", Date.from(snapshotAt)),
-            ),
-        )
+        val snapshotDate = Date.from(snapshotAt)
         val waiting = Document("\$eq", listOf("\$status", DeliveryStatus.PENDING.name))
-        val set = Document()
-            .append("targetVersion", Document("\$max", listOf("\$targetVersion", coreVersion)))
-            .append("sentVersion", sentVersion)
-            .append("status", DeliveryStatus.PENDING.name)
-            .append("attempts", cond(waiting, "\$attempts", 0))
-            .append("nextAttemptAt", cond(waiting, "\$nextAttemptAt", nowDate))
-            .append("pendingSince", Document("\$ifNull", listOf("\$pendingSince", nowDate)))
-            .append("updatedAt", nowDate)
+        val models = items.map { item ->
+            val filter = Document(
+                mapOf(
+                    "destination" to destination, "resourceType" to resourceType.name, "resourceKey" to item.resourceKey,
+                    "status" to Document("\$ne", DeliveryStatus.IN_FLIGHT.name),
+                    "updatedAt" to Document("\$lte", snapshotDate),
+                ),
+            )
+            val set = Document()
+                .append("targetVersion", Document("\$max", listOf("\$targetVersion", item.coreVersion)))
+                .append("sentVersion", item.sentVersion)
+                .append("status", DeliveryStatus.PENDING.name)
+                .append("attempts", cond(waiting, "\$attempts", 0))
+                .append("nextAttemptAt", cond(waiting, "\$nextAttemptAt", nowDate))
+                .append("pendingSince", Document("\$ifNull", listOf("\$pendingSince", nowDate)))
+                .append("updatedAt", nowDate)
+            UpdateOneModel<Document>(filter, listOf(Document("\$set", set)), UpdateOptions().upsert(true))
+        }
         return try {
-            mongoTemplate.getCollection(OutboxDelivery.COLLECTION).updateOne(filter, listOf(Document("\$set", set)), UpdateOptions().upsert(true))
-            true
-        } catch (e: MongoWriteException) {
-            // 필터가 IN_FLIGHT·스냅샷 뒤 갱신을 빼므로 그런 문서가 있으면 upsert가 새 문서를 넣으려다 unique 충돌이 난다 → 건드리지 않음
-            if (e.error.category != ErrorCategory.DUPLICATE_KEY) throw e
-            false
+            mongoTemplate.getCollection(OutboxDelivery.COLLECTION).bulkWrite(models, BulkWriteOptions().ordered(false))
+            items.size
+        } catch (e: MongoBulkWriteException) {
+            if (e.writeErrors.any { ErrorCategory.fromErrorCode(it.code) != ErrorCategory.DUPLICATE_KEY }) throw e
+            items.size - e.writeErrors.size
         }
     }
 
