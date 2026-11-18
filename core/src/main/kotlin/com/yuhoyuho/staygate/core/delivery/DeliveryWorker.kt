@@ -64,9 +64,9 @@ class DeliveryWorker(
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
     @Value("\${staygate.delivery.lease:30s}") private val lease: Duration,
-    @Value("\${staygate.delivery.batch-size:32}") private val batchSize: Int,
+    @Value("\${staygate.delivery.batch-size:64}") private val batchSize: Int,
     @Value("\${staygate.delivery.max-attempts:10}") private val maxAttempts: Int,
-    @Value("\${staygate.delivery.threads-per-channel:8}") private val threadsPerChannel: Int,
+    @Value("\${staygate.delivery.threads-per-channel:16}") private val threadsPerChannel: Int,
 ) : DisposableBean {
 
     init {

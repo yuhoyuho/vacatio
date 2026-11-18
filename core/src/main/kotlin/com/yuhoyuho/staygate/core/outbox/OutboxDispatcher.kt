@@ -34,7 +34,7 @@ class OutboxDispatcher(
     private val channels: ChannelProperties,
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
-    @Value("\${staygate.outbox.dispatch-batch-size:100}") private val batchSize: Int,
+    @Value("\${staygate.outbox.dispatch-batch-size:300}") private val batchSize: Int,
 ) {
     private val dispatchLag = Timer.builder("staygate.outbox.dispatch.lag").publishPercentileHistogram().register(meterRegistry)
     private val round = Timer.builder("staygate.outbox.dispatch.round").publishPercentileHistogram().register(meterRegistry)
