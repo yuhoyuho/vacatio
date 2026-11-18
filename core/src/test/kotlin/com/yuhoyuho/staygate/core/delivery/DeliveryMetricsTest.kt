@@ -74,7 +74,7 @@ class DeliveryMetricsTest(
         val lag = count("staygate.outbox.dispatch.lag")
         val claimDelay = count("staygate.delivery.claim.delay", "destination", "naver")
         val send = count("staygate.delivery.send", "destination", "naver")
-        val store = count("staygate.delivery.store", "destination", "naver", "op", "complete")
+        val store = count("staygate.delivery.store", "destination", "naver", "op", "record")
         val batch = count("staygate.delivery.batch", "destination", "naver")
         val round = count("staygate.outbox.dispatch.round")
         val roundSize = meterRegistry.find("staygate.outbox.dispatch.events").summary()?.totalAmount() ?: 0.0
@@ -94,7 +94,7 @@ class DeliveryMetricsTest(
         assertThat(count("staygate.delivery.claim.delay", "destination", "naver") - claimDelay).isEqualTo(1)
         assertThat(timer("staygate.delivery.claim.delay", "destination", "naver")!!.max(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(800.0)
         assertThat(count("staygate.delivery.send", "destination", "naver") - send).isEqualTo(1)
-        assertThat(count("staygate.delivery.store", "destination", "naver", "op", "complete") - store).isEqualTo(1)
+        assertThat(count("staygate.delivery.store", "destination", "naver", "op", "record") - store).isEqualTo(1) // 배치 결과 기록 1번 (ADR 0010-2)
         assertThat(count("staygate.delivery.batch", "destination", "naver") - batch).isEqualTo(1)
     }
 

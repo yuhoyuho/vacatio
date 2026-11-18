@@ -9,7 +9,10 @@ import com.yuhoyuho.staygate.core.channel.ChannelProperties
 import com.yuhoyuho.staygate.core.channel.FailureKind
 import com.yuhoyuho.staygate.core.channel.SendResult
 import com.yuhoyuho.staygate.core.common.time.nowMillis
+import com.yuhoyuho.staygate.core.outbox.Confirmed
+import com.yuhoyuho.staygate.core.outbox.DeliveryOutcome
 import com.yuhoyuho.staygate.core.outbox.DeliveryStore
+import com.yuhoyuho.staygate.core.outbox.Failed
 import com.yuhoyuho.staygate.core.outbox.OutboxDelivery
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Timer
@@ -61,10 +64,21 @@ class DeliveryWorker(
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
     @Value("\${staygate.delivery.lease:30s}") private val lease: Duration,
-    @Value("\${staygate.delivery.batch-size:50}") private val batchSize: Int,
+    @Value("\${staygate.delivery.batch-size:32}") private val batchSize: Int,
     @Value("\${staygate.delivery.max-attempts:10}") private val maxAttempts: Int,
-    @Value("\${staygate.delivery.threads-per-channel:4}") private val threadsPerChannel: Int,
+    @Value("\${staygate.delivery.threads-per-channel:8}") private val threadsPerChannel: Int,
 ) : DisposableBean {
+
+    init {
+        // ADR 0010-3: 배치 하나를 끝내기 전에 lease가 끝나면 다른 워커가 같은 작업을 다시 잡는다.
+        // 최악의 배치 시간 = ⌈배치 / 송신 스레드⌉ × (연결 + 읽기 타임아웃). 여유를 두고 2배 이상이어야 한다
+        val waves = (batchSize + threadsPerChannel - 1) / threadsPerChannel
+        val worstBatch = channels.connectTimeout.plus(channels.readTimeout).multipliedBy(waves.toLong())
+        require(lease >= worstBatch.multipliedBy(2)) {
+            "staygate.delivery.lease($lease)는 배치 최악 처리 시간($worstBatch = ⌈$batchSize/$threadsPerChannel⌉ × " +
+                "(${channels.connectTimeout} + ${channels.readTimeout}))의 2배 이상이어야 합니다"
+        }
+    }
 
     private val drivers = ConcurrentHashMap<String, ExecutorService>()
     private val senders = ConcurrentHashMap<String, ExecutorService>()
@@ -121,17 +135,43 @@ class DeliveryWorker(
         val readAt = clock.nowMillis()
         val latest = timed(stage("staygate.delivery.read", destination)) { reader.latestAll(jobs) }
         val pool = sender(destination)
-        jobs.map { job -> job to pool.submit { process(job, latest[job.deliveryJobId], readAt) } }.forEach { (job, future) ->
+        val results = jobs.map { job -> job to pool.submit<Result> { process(job, latest[job.deliveryJobId], readAt) } }.mapNotNull { (job, future) ->
             try {
                 future.get()
             } catch (e: Exception) {
                 // 작업은 IN_FLIGHT로 남고 lease가 끝나면 다시 가져간다
                 count(destination, "error")
                 log.error("전달 처리 중 오류 deliveryJobId={}", job.deliveryJobId, e)
+                null
             }
         }
+        record(destination, results)
         return jobs.size
     }
+
+    /**
+     * 배치의 결과를 bulk 한 번으로 기록한다 (ADR 0010-2). 기록하지 못한 작업(lease를 잃음)은 lease_lost로 센다.
+     * 전파 지연은 claim 시점의 pendingSince부터 기록 시각까지다. IN_FLIGHT 중의 enqueue는 이미 있는 pendingSince를 늦추지 않는다.
+     */
+    private fun record(destination: String, results: List<Result>) {
+        if (results.isEmpty()) return
+        val now = clock.nowMillis()
+        val recorded = timed(stage("staygate.delivery.store", destination, "record")) { store.recordAll(results.map { it.outcome }, now) }
+        results.forEach { result ->
+            val job = result.outcome.job
+            if (job.deliveryJobId !in recorded) {
+                count(destination, "lease_lost")
+                return@forEach
+            }
+            if (result.outcome is Confirmed) job.pendingSince?.let { since -> recordPropagation(destination, since, now) }
+            count(destination, result.label)
+            val failed = result.outcome as? Failed
+            if (failed?.dlq == true) log.warn("전달 DLQ deliveryJobId={} {} {} attempts={} {}", job.deliveryJobId, destination, job.resourceKey, job.attempts + 1, failed.error)
+        }
+    }
+
+    /** 작업 하나의 결과와 지표 결과 태그. */
+    private class Result(val outcome: DeliveryOutcome, val label: String)
 
     /** 모든 채널의 진행 중 실행이 끝날 때까지 기다린다 (테스트·종료용). */
     fun awaitIdle(timeout: Duration) {
@@ -142,36 +182,30 @@ class DeliveryWorker(
         }
     }
 
-    private fun process(job: OutboxDelivery, latest: LatestState?, readAt: Instant) {
+    /** 작업 하나를 보내고 결과를 만든다. 기록은 하지 않는다 (배치 끝에 [record]가 한 번에). */
+    private fun process(job: OutboxDelivery, latest: LatestState?, readAt: Instant): Result {
         if (latest == null) {
             log.warn("리소스가 없어 보낼 상태가 없습니다 deliveryJobId={} {} {}", job.deliveryJobId, job.resourceType, job.resourceKey)
-            finish(job, job.targetVersion, job.lastCommandId, "missing")
-            return
+            return Result(Confirmed(job, job.targetVersion, job.lastCommandId, readAt), "missing")
         }
-        if (latest.version <= job.sentVersion) {
-            finish(job, job.sentVersion, job.lastCommandId, "superseded")
-            return
-        }
+        if (latest.version <= job.sentVersion) return Result(Confirmed(job, job.sentVersion, job.lastCommandId, readAt), "superseded")
         val commandId = CommandIds.of(job.destination, job.resourceType, job.resourceKey, latest.version)
-        val result = timed(stage("staygate.delivery.send", job.destination)) { send(job.destination, latest, commandId) }
-        when (result) {
+        return when (val result = timed(stage("staygate.delivery.send", job.destination)) { send(job.destination, latest, commandId) }) {
             is SendResult.Acknowledged -> {
-                val outcome = when {
+                val label = when {
                     result.response.result == ApplyResult.STALE -> "stale"
                     result.response.replayed -> "replayed"
                     else -> "applied"
                 }
-                finish(job, result.response.appliedVersion, commandId, outcome, readAt)
+                Result(Confirmed(job, result.response.appliedVersion, commandId, readAt), label)
             }
             is SendResult.Failed -> {
                 val now = clock.nowMillis()
                 val attempts = job.attempts + 1
                 val dlq = !result.kind.retryable || attempts >= maxAttempts
                 val next = if (dlq) now else now.plus(backoff.delay(attempts))
-                val recorded = timed(stage("staygate.delivery.store", job.destination, "fail")) { store.fail(job, commandId, result.detail, now, next, dlq) }
-                if (!recorded) count(job.destination, "lease_lost")
-                count(job.destination, if (dlq) "dlq" else if (result.kind == FailureKind.TIMEOUT) "timeout" else "failed")
-                if (dlq) log.warn("전달 DLQ deliveryJobId={} {} {} attempts={} {}", job.deliveryJobId, job.destination, job.resourceKey, attempts, result.detail)
+                val label = if (dlq) "dlq" else if (result.kind == FailureKind.TIMEOUT) "timeout" else "failed"
+                Result(Failed(job, commandId, result.detail, next, dlq), label)
             }
         }
     }
@@ -185,18 +219,7 @@ class DeliveryWorker(
             ?: SendResult.Failed(FailureKind.CONTRACT_ERROR, "외부 예약 번호가 없는 예약은 채널에 보낼 수 없습니다")
     }
 
-    private fun finish(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, outcome: String, readAt: Instant? = null) {
-        val now = clock.nowMillis()
-        val before = timed(stage("staygate.delivery.store", job.destination, "complete")) { store.complete(job, confirmedVersion, commandId, now, readAt ?: now) }
-        if (before == null) {
-            count(job.destination, "lease_lost")
-            return
-        }
-        before.pendingSince?.let { since -> record(job.destination, since, now) }
-        count(job.destination, outcome)
-    }
-
-    private fun record(destination: String, since: Instant, now: Instant) {
+    private fun recordPropagation(destination: String, since: Instant, now: Instant) {
         val timer = propagation.computeIfAbsent(destination) {
             Timer.builder("staygate.delivery.propagation").tag("destination", it).publishPercentileHistogram().register(meterRegistry)
         }
