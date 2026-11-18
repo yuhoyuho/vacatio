@@ -145,7 +145,7 @@ class InventoryOperations(
             ),
         )
         // 재고 값이 바뀌면 채널 재고 전송 대상이 된다 (Phase 2 워커가 (roomTypeId, date)의 최신 version으로 보낸다)
-        outbox.inventory(day.roomTypeId, day.date, day.version, at)
+        outbox.inventory(day.roomTypeId, day.date, day.version)
     }
 
     private fun key(roomTypeId: String, date: LocalDate) =

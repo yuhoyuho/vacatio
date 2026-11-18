@@ -200,7 +200,7 @@ class HoldService(
                 updatedAt = now,
             ),
         )
-        outbox.reservation(reservation.reservationId, reservation.version, reservation.status.name, now)
+        outbox.reservation(reservation.reservationId, reservation.version, reservation.status.name)
 
         val body = ReservationResponse.of(reservation)
         val bodyJson = json.writeValueAsString(body)

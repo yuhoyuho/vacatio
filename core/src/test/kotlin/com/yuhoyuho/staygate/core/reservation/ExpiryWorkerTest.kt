@@ -1,5 +1,6 @@
 package com.yuhoyuho.staygate.core.reservation
 
+import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.support.Fixtures
 import com.yuhoyuho.staygate.core.support.IntegrationTest
 import com.yuhoyuho.staygate.core.support.IntegrationTestBase
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import java.time.Duration
 import java.time.LocalDate
+import java.util.concurrent.TimeUnit
 
 /** 코드 리뷰 #1: 만료에 계속 실패하는 예약이 배치 앞자리를 막아 뒤의 HOLD가 영영 만료되지 않으면 안 된다. */
 @IntegrationTest
@@ -45,6 +47,36 @@ class ExpiryWorkerTest(
         val statuses = fx.reservations().associate { it.reservationId to it.status }
         assertThat(statuses[healthy]).isEqualTo(ReservationStatus.EXPIRED)
         assertThat(statuses[broken]).isEqualTo(ReservationStatus.HOLD)
+    }
+
+    @Test
+    fun `만료 처리 지연을 만료 예정 시각부터 잰다`() {
+        hold("late", "k1") // HOLD 만료 10분
+        clock.advance(Duration.ofMinutes(15)) // 만료 예정 시각보다 5분 늦게 처리
+        val lag = meterRegistry.find("staygate.hold.expiry.lag").timer()?.count() ?: 0L
+        val worker = ExpiryWorker(mongoTemplate, transitions, meterRegistry, clock, batchSize = 10, failureBackoff = Duration.ofMinutes(1))
+
+        assertThat(worker.runOnce()).isEqualTo(1)
+
+        val timer = meterRegistry.find("staygate.hold.expiry.lag").timer()!!
+        assertThat(timer.count() - lag).isEqualTo(1)
+        assertThat(timer.max(TimeUnit.MINUTES)).isGreaterThanOrEqualTo(5.0)
+    }
+
+    @Test
+    fun `outbox 이벤트 시각은 작업을 시작한 시각이 아니라 기록한 시각이다`() {
+        val id = hold("batch", "k1")
+        clock.advance(Duration.ofMinutes(15))
+        val batchStartedAt = clock.nowMillis() // 만료 워커는 배치 시작 시각 하나로 여러 건을 차례로 처리한다
+        clock.advance(Duration.ofSeconds(20)) // 앞선 건들을 처리하는 데 20초가 걸렸다
+
+        transitions.expire(id, batchStartedAt)
+
+        // ADR 0010-1: 전파 지연은 "이벤트 생성"부터 잰다 (PLAN 7절). 앞선 처리 시간이 전파 지연에 섞이면 안 된다
+        val expiryEvents = fx.outbox().filter { it.occurredAt > batchStartedAt.minusSeconds(1) }
+        assertThat(expiryEvents.map { it.type }).contains(ReservationStatus.EXPIRED.name)
+        assertThat(expiryEvents.map { it.occurredAt }).containsOnly(clock.nowMillis())
+        assertThat(fx.reservations().single { it.reservationId == id }.status).isEqualTo(ReservationStatus.EXPIRED)
     }
 
     @Test

@@ -72,8 +72,9 @@ class OutboxDispatcherTest(
     @Test
     fun `같은 리소스 이벤트가 여러 건이면 작업 하나로 합쳐 목표 버전은 최대값이다`() {
         val first = clock.instant()
-        listOf(3L, 1L, 10L, 7L).forEachIndexed { i, v ->
-            outbox.inventory("rt-1", "2026-12-24", v, first.plus(Duration.ofSeconds(i.toLong())))
+        listOf(3L, 1L, 10L, 7L).forEach { v ->
+            outbox.inventory("rt-1", "2026-12-24", v) // 기록 시점이 이벤트 시각이다 (ADR 0010-1)
+            clock.advance(Duration.ofSeconds(1))
         }
 
         dispatcher.runOnce()
@@ -86,7 +87,7 @@ class OutboxDispatcherTest(
 
     @Test
     fun `같은 이벤트를 다시 처리해도 작업은 늘거나 바뀌지 않는다`() {
-        outbox.inventory("rt-1", "2026-12-24", 2, clock.instant())
+        outbox.inventory("rt-1", "2026-12-24", 2)
         dispatcher.runOnce()
         val before = deliveries().sortedBy { it.destination }
 
@@ -100,7 +101,7 @@ class OutboxDispatcherTest(
     @Test
     fun `채널 예약의 상태 변경은 그 예약을 만든 채널에만 보낸다`() {
         channelReservation("r1", "agoda")
-        outbox.reservation("r1", 1, "HOLD", clock.instant())
+        outbox.reservation("r1", 1, "HOLD")
 
         dispatcher.runOnce()
 
@@ -113,7 +114,7 @@ class OutboxDispatcherTest(
 
     @Test
     fun `예약 문서가 없는 예약 이벤트는 대상 없이 처리 완료로 표시한다`() {
-        outbox.reservation("missing", 1, "HOLD", clock.instant())
+        outbox.reservation("missing", 1, "HOLD")
 
         dispatcher.runOnce()
 
@@ -123,12 +124,12 @@ class OutboxDispatcherTest(
 
     @Test
     fun `완료된 작업에 새 버전이 오면 다시 열고 시도 횟수를 초기화한다`() {
-        outbox.inventory("rt-1", "2026-12-24", 1, clock.instant())
+        outbox.inventory("rt-1", "2026-12-24", 1)
         dispatcher.runOnce()
         markAll(DeliveryStatus.DONE, sentVersion = 1, attempts = 4)
 
         clock.advance(Duration.ofSeconds(5))
-        outbox.inventory("rt-1", "2026-12-24", 2, clock.instant())
+        outbox.inventory("rt-1", "2026-12-24", 2)
         dispatcher.runOnce()
 
         assertThat(delivery("naver", "rt-1:2026-12-24")).satisfies({
@@ -142,11 +143,11 @@ class OutboxDispatcherTest(
 
     @Test
     fun `DLQ 작업도 새 버전이 오면 다시 연다`() {
-        outbox.inventory("rt-1", "2026-12-24", 1, clock.instant())
+        outbox.inventory("rt-1", "2026-12-24", 1)
         dispatcher.runOnce()
         markAll(DeliveryStatus.DLQ, sentVersion = 0, attempts = 10)
 
-        outbox.inventory("rt-1", "2026-12-24", 2, clock.instant())
+        outbox.inventory("rt-1", "2026-12-24", 2)
         dispatcher.runOnce()
 
         assertThat(deliveries()).allSatisfy {
@@ -157,11 +158,11 @@ class OutboxDispatcherTest(
 
     @Test
     fun `이미 보낸 버전 이하의 이벤트는 완료된 작업을 다시 열지 않는다`() {
-        outbox.inventory("rt-1", "2026-12-24", 3, clock.instant())
+        outbox.inventory("rt-1", "2026-12-24", 3)
         dispatcher.runOnce()
         markAll(DeliveryStatus.DONE, sentVersion = 3, attempts = 1)
 
-        outbox.inventory("rt-1", "2026-12-24", 2, clock.instant()) // 늦게 처리된 오래된 이벤트
+        outbox.inventory("rt-1", "2026-12-24", 2) // 늦게 처리된 오래된 이벤트
         dispatcher.runOnce()
 
         assertThat(deliveries()).allSatisfy {
@@ -173,11 +174,11 @@ class OutboxDispatcherTest(
 
     @Test
     fun `보내는 중인 작업은 상태를 건드리지 않고 목표 버전만 올린다`() {
-        outbox.inventory("rt-1", "2026-12-24", 1, clock.instant())
+        outbox.inventory("rt-1", "2026-12-24", 1)
         dispatcher.runOnce()
         markAll(DeliveryStatus.IN_FLIGHT, sentVersion = 0, attempts = 1)
 
-        outbox.inventory("rt-1", "2026-12-24", 2, clock.instant())
+        outbox.inventory("rt-1", "2026-12-24", 2)
         dispatcher.runOnce()
 
         assertThat(deliveries()).allSatisfy {

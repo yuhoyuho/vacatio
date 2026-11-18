@@ -9,6 +9,7 @@ import com.yuhoyuho.staygate.core.inventory.LedgerTransition
 import com.yuhoyuho.staygate.core.inventory.StayDates
 import com.yuhoyuho.staygate.core.outbox.OutboxWriter
 import io.micrometer.core.instrument.MeterRegistry
+import io.micrometer.core.instrument.Timer
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.domain.Sort
@@ -122,7 +123,7 @@ class TransitionService(
 
     private fun after(before: Reservation, to: ReservationStatus, now: Instant): Reservation {
         val after = before.copy(status = to, version = before.version + 1, updatedAt = now)
-        outbox.reservation(after.reservationId, after.version, to.name, now)
+        outbox.reservation(after.reservationId, after.version, to.name)
         meterRegistry.counter("staygate.reservation.transitions", "from", before.status.name, "to", to.name).increment()
         return after
     }
@@ -156,6 +157,8 @@ class ExpiryWorker(
      */
     private val retryAt = ConcurrentHashMap<String, Instant>()
 
+    private val expiryLag = Timer.builder("staygate.hold.expiry.lag").publishPercentileHistogram().register(meterRegistry)
+
     @Scheduled(fixedDelayString = "\${staygate.expiry.interval:1s}")
     fun scheduled() {
         runOnce()
@@ -174,7 +177,11 @@ class ExpiryWorker(
         var expired = 0
         due.forEach { reservation ->
             try {
-                if (transitions.expire(reservation.reservationId, now)) expired++
+                if (transitions.expire(reservation.reservationId, now)) {
+                    expired++
+                    // 만료 예정 시각 → 실제 만료 커밋까지 (ADR 0010-1). 배치를 차례로 처리하는 지연이 여기 드러난다
+                    reservation.expiresAt?.let { expiryLag.record(Duration.between(it, clock.nowMillis()).coerceAtLeast(Duration.ZERO)) }
+                }
             } catch (e: Exception) {
                 retryAt[reservation.reservationId] = now.plus(failureBackoff)
                 meterRegistry.counter("staygate.hold.expire.failures").increment()
