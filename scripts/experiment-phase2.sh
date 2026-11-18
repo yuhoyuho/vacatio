@@ -10,7 +10,7 @@
 #   kill-worker  트래픽 중 core 프로세스를 강제 종료(kill -9)했다가 재시작 → 유실 0(수렴)·중복 적용 0
 #
 # 전제: Mongo(rs0)·Redis가 떠 있다 (docker compose -f infra/docker-compose.yml up -d mongo redis [prometheus])
-# 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT PROFILE
+# 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT PROFILE SKIP_BUILD
 #   PROFILE=default  객실 타입 5 × 30일 × 재고 10 (Phase 2 기준, 매진이 빨리 온다)
 #   PROFILE=wide     객실 타입 20 × 60일 × 재고 20, 확정 후 취소 40% (매진 비율을 낮춘 프로파일, ADR 0009)
 # 주의: 실험 DB의 문서를 모두 지운다 (EXPERIMENT_RESET=0이면 지우지 않음). 로컬 8080은 다른 앱이 쓸 수 있어 core 기본 포트는 18080.
@@ -133,7 +133,8 @@ p95_from() {
 log "모드=$mode 프로파일=$profile VUS=$vus 기간=$duration core=$core sim=$sim 결과=$out"
 
 [ -z "${CI:-}" ] && . "$root/scripts/env.sh" >/dev/null
-"$root/gradlew" -p "$root" -q :core:bootJar :channel-simulator:bootJar :checker:installDist
+# SKIP_BUILD=1: 미리 빌드한 jar를 쓴다 (연속 실행 시 Gradle·Kotlin 데몬이 메모리를 잡지 않게)
+[ "${SKIP_BUILD:-0}" = "1" ] || "$root/gradlew" -p "$root" -q :core:bootJar :channel-simulator:bootJar :checker:installDist
 core_jar="$(ls "$root"/core/build/libs/*.jar | grep -v plain)"
 sim_jar="$(ls "$root"/channel-simulator/build/libs/*.jar | grep -v plain)"
 
