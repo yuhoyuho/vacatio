@@ -105,7 +105,7 @@ class DeliveryWorker(
     fun runOnce(destination: String): Int {
         val started = System.nanoTime()
         val claimedAt = clock.nowMillis()
-        val jobs = store.claim(destination, claimedAt, lease, batchSize)
+        val jobs = timed(stage("staygate.delivery.claim", destination)) { store.claim(destination, claimedAt, lease, batchSize) }
         if (jobs.isEmpty()) return 0
         // 단계별 지연 (Phase 3 U0): 반영 대기 시작(pendingSince) → 워커가 가져감. 디스패치 지연을 포함한다
         jobs.forEach { job -> job.pendingSince?.let { stage("staygate.delivery.claim.delay", destination).record(Duration.between(it, claimedAt).coerceAtLeast(Duration.ZERO)) } }
@@ -119,7 +119,7 @@ class DeliveryWorker(
     private fun sendAll(destination: String, jobs: List<OutboxDelivery>): Int {
         // 보낼 상태는 배치 단위로 한 번에 읽는다 (리소스 종류마다 쿼리 1번)
         val readAt = clock.nowMillis()
-        val latest = reader.latestAll(jobs)
+        val latest = timed(stage("staygate.delivery.read", destination)) { reader.latestAll(jobs) }
         val pool = sender(destination)
         jobs.map { job -> job to pool.submit { process(job, latest[job.deliveryJobId], readAt) } }.forEach { (job, future) ->
             try {

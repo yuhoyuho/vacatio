@@ -76,6 +76,8 @@ class DeliveryMetricsTest(
         val send = count("staygate.delivery.send", "destination", "naver")
         val store = count("staygate.delivery.store", "destination", "naver", "op", "complete")
         val batch = count("staygate.delivery.batch", "destination", "naver")
+        val round = count("staygate.outbox.dispatch.round")
+        val roundSize = meterRegistry.find("staygate.outbox.dispatch.events").summary()?.totalAmount() ?: 0.0
 
         holdOne()
         clock.advance(Duration.ofMillis(300)) // 이벤트 발생 0.3초 뒤 디스패치
@@ -85,6 +87,9 @@ class DeliveryMetricsTest(
 
         assertThat(count("staygate.outbox.dispatch.lag") - lag).isEqualTo(2) // 예약 1 + 재고 1
         assertThat(timer("staygate.outbox.dispatch.lag")!!.max(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(300.0)
+        // 디스패처 1회 실행 시간과 1회에 처리한 이벤트 수 (단계 안의 병목을 나누기 위함)
+        assertThat(count("staygate.outbox.dispatch.round") - round).isEqualTo(1)
+        assertThat(meterRegistry.find("staygate.outbox.dispatch.events").summary()!!.totalAmount() - roundSize).isEqualTo(2.0)
         // naver 작업은 재고 1건(API 예약은 채널 대상이 없다). 대기 = 변경 발생부터 가져갈 때까지
         assertThat(count("staygate.delivery.claim.delay", "destination", "naver") - claimDelay).isEqualTo(1)
         assertThat(timer("staygate.delivery.claim.delay", "destination", "naver")!!.max(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(800.0)

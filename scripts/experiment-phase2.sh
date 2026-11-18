@@ -106,6 +106,7 @@ p95_from() {
             d = "all"
             if (match(line, /destination="[^"]*"/)) d = substr(line, RSTART + 13, RLENGTH - 14)
             if (match(line, /op="[^"]*"/)) d = d "/" substr(line, RSTART + 4, RLENGTH - 5)
+            if (match(line, /step="[^"]*"/)) d = d "/" substr(line, RSTART + 6, RLENGTH - 7)
             match(line, /le="[^"]*"/); le = substr(line, RSTART + 4, RLENGTH - 5)
             return d SUBSEP le SUBSEP $NF
         }
@@ -230,7 +231,10 @@ scrape_buckets > "$out/buckets-after.txt"
 p95="$(p95_from "$out/buckets-before.txt" "$out/buckets-after.txt")"
 # 단계별 p95 (Phase 3 U0): 디스패치 지연 / 작업 대기(디스패치 포함) / 전송 / 완료·실패 기록 / 배치 1회 (전 채널 합산)
 stage_p95() { p95_from "$out/buckets-before.txt" "$out/buckets-after.txt" "$1" | tr ' ' '\n' | grep -E '^all=' | tr -d '\n' || true; }
-stages="dispatchLag:$(stage_p95 staygate_outbox_dispatch_lag) claimDelay:$(stage_p95 staygate_delivery_claim_delay) send:$(stage_p95 staygate_delivery_send) store:$(stage_p95 staygate_delivery_store) batch:$(stage_p95 staygate_delivery_batch)"
+stages="dispatchLag:$(stage_p95 staygate_outbox_dispatch_lag) dispatchRound:$(stage_p95 staygate_outbox_dispatch_round) claimDelay:$(stage_p95 staygate_delivery_claim_delay) claim:$(stage_p95 staygate_delivery_claim) read:$(stage_p95 staygate_delivery_read) send:$(stage_p95 staygate_delivery_send) store:$(stage_p95 staygate_delivery_store) batch:$(stage_p95 staygate_delivery_batch)"
+# 디스패처 1회 안의 단계별 p95와 1회 평균 이벤트 수
+dispatch_steps="$(p95_from "$out/buckets-before.txt" "$out/buckets-after.txt" staygate_outbox_dispatch_step | tr ' ' '\n' | grep -E '^all/' | tr '\n' ' ')"
+dispatch_avg_events="$(curl -fs "$core/actuator/prometheus" | awk '/^staygate_outbox_dispatch_events_(count|sum)/ { if ($0 ~ /_count/) c = $NF; else s = $NF } END { if (c > 0) printf "%.1f", s / c; else print "n/a" }')"
 stats="$(curl -fs "$sim/admin/stats")"
 echo "$stats" > "$out/sim-stats.json"
 dup_applies=$(echo "$stats" | grep -o '"duplicateApplies":[0-9]*' | awk -F: '{s += $2} END {print s + 0}')
@@ -265,6 +269,7 @@ cat > "$out/result.json" <<EOF
   "profile": "$profile", "cancelRatio": $cancel_ratio,
   "propagationP95Seconds": "$p95",
   "stageP95Seconds": "$stages",
+  "dispatchStepP95Seconds": "$dispatch_steps", "dispatchAvgEventsPerRound": "$dispatch_avg_events",
   "simulatorDuplicateApplies": $dup_applies,
   "prometheusPropagationBucketSeries": "$prom_buckets"
 }
