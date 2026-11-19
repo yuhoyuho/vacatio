@@ -219,7 +219,9 @@ MSYS_NO_PATHCONV=1 docker run --rm ${k6_cpus:+--cpus "$k6_cpus"} --add-host=host
 k6_pid=$!
 echo $k6_pid >> "$pids_file"
 
-# 트래픽 중 5초마다 수렴 표본 (기록용 지표: 정상 트래픽 중 불일치 비율)
+# 트래픽 중 수렴 표본 (기록용 지표: 정상 트래픽 중 불일치 비율). 표본마다 검사기 JVM을 새로 띄워 CPU를 쓰므로
+# 판정이 지연 시간인 normal은 30초, 나머지는 5초 간격 (SAMPLE_INTERVAL로 바꿀 수 있음)
+sample_interval="${SAMPLE_INTERVAL:-$([ "$mode" = normal ] && echo 30 || echo 5)}"
 samples="$out/samples.tsv"
 printf 'time\texit\tconvergence_violations\tover_confirm_violations\n' > "$samples"
 killed=0
@@ -238,7 +240,7 @@ while kill -0 "$k6_pid" 2>/dev/null; do
     conv=$(grep -c 'VIOLATION \[channel-convergence\]' "$out/sample.txt" || true)
     over=$(grep -c 'VIOLATION \[over-confirm\]' "$out/sample.txt" || true)
     printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$code" "$conv" "$over" >> "$samples"
-    sleep 5
+    for _ in $(seq 1 "$sample_interval"); do kill -0 "$k6_pid" 2>/dev/null || break; sleep 1; done
 done
 k6_code=0
 wait "$k6_pid" || k6_code=$?
@@ -298,7 +300,7 @@ cat > "$out/result.json" <<EOF
   "finalCheckerExitCode": $final_code, "finalViolations": "$(violations_by_check "$out/checker-final.txt")",
   "samplesDuringTraffic": $sample_count, "samplesWithChannelMismatch": $mismatch_samples, "samplesWithOverConfirm": $over_samples,
   "profile": "$profile", "cancelRatio": $cancel_ratio, "coreArgs": "${CORE_ARGS:-}",
-  "cpuLimits": "${mongo_cpus:+mongo=$mongo_cpus k6=$k6_cpus core=$core_mask sim=$sim_mask}",
+  "cpuLimits": "${mongo_cpus:+mongo=$mongo_cpus k6=$k6_cpus core=$core_mask sim=$sim_mask}", "sampleIntervalSeconds": $sample_interval,
   "propagationP95Seconds": "$p95",
   "stageP95Seconds": "$stages",
   "dispatchStepP95Seconds": "$dispatch_steps", "dispatchAvgEventsPerRound": "$dispatch_avg_events",
