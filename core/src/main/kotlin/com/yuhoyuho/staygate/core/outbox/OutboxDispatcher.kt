@@ -9,6 +9,7 @@ import io.micrometer.core.instrument.DistributionSummary
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Timer
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.DisposableBean
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.data.domain.Sort
 import org.springframework.data.mongodb.core.MongoTemplate
@@ -19,6 +20,10 @@ import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import java.time.Clock
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /**
@@ -35,7 +40,8 @@ class OutboxDispatcher(
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
     @Value("\${staygate.outbox.dispatch-batch-size:300}") private val batchSize: Int,
-) {
+    @Value("\${staygate.outbox.dispatch-pipeline:4}") private val pipeline: Int = 4,
+) : DisposableBean {
     private val dispatchLag = Timer.builder("staygate.outbox.dispatch.lag").publishPercentileHistogram().register(meterRegistry)
     private val round = Timer.builder("staygate.outbox.dispatch.round").publishPercentileHistogram().register(meterRegistry)
     private val roundEvents = DistributionSummary.builder("staygate.outbox.dispatch.events").register(meterRegistry)
@@ -53,32 +59,87 @@ class OutboxDispatcher(
         }
     }
 
+    /**
+     * 파이프라인 (ADR 0010 U0-6 재검토): 1회 처리(enqueue·mark 0.5~0.9초) 동안 새 이벤트가 다음 회차를 기다리지 않게
+     * 앞 배치가 끝나기 전에 다음 배치를 읽어 최대 [pipeline]개를 겹쳐 처리한다.
+     * - 처리 중인 이벤트 id는 [inFlight]에 두고 조회에서 뺀다 → 한 프로세스 안에서 같은 이벤트를 두 배치가 처리하지 않는다
+     * - 겹친 배치가 같은 리소스를 담아 순서가 바뀌어 끝나도 enqueue는 `$max`·`$min`만 쓰므로 결과가 같다 (여러 프로세스가 돌 때와 같은 조건)
+     */
+    private val inFlight: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val slots = Semaphore(pipeline.coerceAtLeast(1))
+    private val pool = Executors.newFixedThreadPool(pipeline.coerceAtLeast(1)) { r -> Thread(r, "outbox-dispatch").apply { isDaemon = true } }
+
     @Scheduled(fixedDelayString = "\${staygate.outbox.dispatch-interval:100ms}")
     fun scheduled() {
-        // 배치가 가득 차 있으면 쌓인 이벤트가 더 있다 → 다음 주기를 기다리지 않고 이어서 처리한다 (상한 있음)
-        var rounds = 0
-        while (runOnce() >= batchSize && ++rounds < MAX_ROUNDS_PER_TICK) Unit
+        pump()
     }
 
     /**
-     * 처리한 이벤트 수. 배치 안에서 같은 리소스의 이벤트를 먼저 합치고(목표 버전 = 최대, 기준 시각 = 가장 이른 발생 시각)
+     * 빈 자리만큼 배치를 읽어 처리를 시작하고 그 작업들을 돌려준다 (기다리지 않는다).
+     * 이번 호출에서 넘긴 이벤트는 처리가 실패해 [inFlight]에서 빠져도 이번 호출 안에서는 다시 읽지 않는다.
+     */
+    fun pump(): List<Future<Int>> {
+        val taken = mutableSetOf<String>()
+        val started = mutableListOf<Future<Int>>()
+        while (slots.tryAcquire()) {
+            val events = try {
+                find(inFlight + taken)
+            } catch (e: RuntimeException) {
+                slots.release()
+                throw e
+            }
+            if (events.isEmpty()) {
+                slots.release()
+                break
+            }
+            val ids = events.map { it.eventId }
+            taken += ids
+            inFlight += ids
+            started += pool.submit<Int> {
+                try {
+                    process(events)
+                } catch (e: RuntimeException) {
+                    log.warn("디스패치 배치 실패, 다음 조회에서 다시 시도한다 events={}", events.size, e)
+                    throw e
+                } finally {
+                    inFlight -= ids.toSet()
+                    slots.release()
+                }
+            }
+        }
+        return started
+    }
+
+    /**
+     * 동기 1회 실행 (테스트·운영 도구용). 처리한 이벤트 수. 파이프라인이 처리 중인 이벤트는 건드리지 않는다.
+     * 배치 안에서 같은 리소스의 이벤트를 먼저 합치고(목표 버전 = 최대, 기준 시각 = 가장 이른 발생 시각)
      * 대상별 upsert를 bulk 한 번으로 보낸다. 실험(50 VU)에서 이벤트마다 순차 upsert 8회로는 이벤트 생성 속도를 따라가지 못했다.
      */
     fun runOnce(): Int {
-        val started = System.nanoTime()
-        val events = step("find") {
-            mongoTemplate.find(
-                Query(Criteria.where("dispatched").`is`(false)).with(Sort.by("occurredAt")).limit(batchSize),
-                OutboxEvent::class.java,
-            )
-        }
+        val events = find(inFlight.toSet())
         if (events.isEmpty()) return 0
+        return process(events)
+    }
+
+    private fun find(excluded: Set<String>): List<OutboxEvent> = step("find") {
+        val criteria = Criteria.where("dispatched").`is`(false)
+        if (excluded.isNotEmpty()) criteria.and("_id").nin(excluded)
+        mongoTemplate.find(Query(criteria).with(Sort.by("occurredAt")).limit(batchSize), OutboxEvent::class.java)
+    }
+
+    private fun process(events: List<OutboxEvent>): Int {
+        val started = System.nanoTime()
         try {
             return dispatch(events)
         } finally {
             round.record(System.nanoTime() - started, TimeUnit.NANOSECONDS)
             roundEvents.record(events.size.toDouble())
         }
+    }
+
+    override fun destroy() {
+        pool.shutdown()
+        if (!pool.awaitTermination(5, TimeUnit.SECONDS)) pool.shutdownNow()
     }
 
     private fun dispatch(events: List<OutboxEvent>): Int {
@@ -134,6 +195,5 @@ class OutboxDispatcher(
 
     private companion object {
         val log = LoggerFactory.getLogger(OutboxDispatcher::class.java)
-        const val MAX_ROUNDS_PER_TICK = 20
     }
 }
