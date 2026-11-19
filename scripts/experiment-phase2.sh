@@ -14,6 +14,9 @@
 #   PROFILE=default  객실 타입 5 × 30일 × 재고 10 (Phase 2 기준, 매진이 빨리 온다)
 #   PROFILE=wide     객실 타입 20 × 60일 × 재고 20, 확정 후 취소 40% (매진 비율을 낮춘 프로파일, ADR 0009)
 #   CORE_ARGS="--staygate.outbox.dispatch-batch-size=300 ..."  core에 넘길 설정 (설정 비교 실험용)
+#   CPU_LIMITS=1  단일 PC에서 구성 요소별 CPU 몫을 고정한다 (논리 코어 12개 기준 Mongo 5 · core 3 · 시뮬레이터 2 · k6 1 · OS 1)
+#                 MONGO_CPUS·K6_CPUS = Docker 사용량 상한, CORE_AFFINITY·SIM_AFFINITY = Windows 코어 마스크 (16진수)
+#                 Docker 쪽은 사용량 할당이라 고정 코어와 겹칠 수 있다 (총량 경쟁만 막는다)
 # 주의: 실험 DB의 문서를 모두 지운다 (EXPERIMENT_RESET=0이면 지우지 않음). 로컬 8080은 다른 앱이 쓸 수 있어 core 기본 포트는 18080.
 set -euo pipefail
 
@@ -38,6 +41,12 @@ cancel_ratio="${CANCEL_RATIO:-$d_cancel}"
 start_date="${START_DATE:-2027-01-04}"
 converge_limit="${CONVERGE_LIMIT:-120}"
 k6_image="${K6_IMAGE:-grafana/k6:0.54.0}"
+if [ "${CPU_LIMITS:-0}" = "1" ]; then
+    mongo_cpus="${MONGO_CPUS:-5}"; k6_cpus="${K6_CPUS:-1}"
+    core_mask="${CORE_AFFINITY:-0x380}"; sim_mask="${SIM_AFFINITY:-0xC00}" # core = 논리 코어 7~9, 시뮬레이터 = 10~11
+else
+    mongo_cpus=""; k6_cpus=""; core_mask=""; sim_mask=""
+fi
 
 run="$(date +%Y%m%d-%H%M%S)"
 out="$root/build/experiments/phase2/$mode-$run"
@@ -57,8 +66,22 @@ pids_file="$out/pids"
 : > "$pids_file"
 cleanup() {
     while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$pids_file"
+    # Mongo CPU 상한은 실험 동안만 건다
+    # docker update는 상한을 0(없음)으로 되돌리지 못한다 → Docker VM 코어 수 전체(= 사실상 상한 없음)로 돌린다
+    [ -z "$mongo_cpus" ] || docker update --cpus "$(docker info --format "{{.NCPU}}")" "$($compose ps -q mongo)" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
+
+# 마스크의 1인 비트 수 = JVM이 볼 프로세서 수
+mask_cores() { local m=$(( $1 )) n=0; while [ $m -gt 0 ]; do n=$(( n + (m & 1) )); m=$(( m >> 1 )); done; echo $n; }
+jvm_cpu_opts() { [ -z "$1" ] || echo "-XX:ActiveProcessorCount=$(mask_cores "$1")"; }
+# Git Bash에서 띄운 프로세스($1 = MSYS pid)를 Windows 코어 마스크($2)에 고정한다
+pin() {
+    [ -n "$2" ] || return 0
+    local winpid
+    winpid="$(cat "/proc/$1/winpid" 2>/dev/null)" || fail "Windows pid를 찾지 못했습니다 (pid $1)"
+    powershell -NoProfile -Command "(Get-Process -Id $winpid).ProcessorAffinity = $2" || fail "CPU 고정 실패 (pid $winpid, 마스크 $2)"
+}
 
 wait_up() {
     for _ in $(seq 1 120); do
@@ -69,18 +92,20 @@ wait_up() {
 }
 
 start_core() {
-    java -jar "$core_jar" --server.port="$core_port" \
+    java $(jvm_cpu_opts "$core_mask") -jar "$core_jar" --server.port="$core_port" \
         --staygate.channels.base-url="$sim" \
         --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" ${CORE_ARGS:-} \
         >> "$out/core.log" 2>&1 &
     echo $! > "$out/core.pid"
     echo $! >> "$pids_file"
+    pin $! "$core_mask"
     wait_up "$core/actuator/health/readiness" core
 }
 
 start_sim() {
-    java -jar "$sim_jar" --server.port="$sim_port" --channelsim.core.base-url="$core" >> "$out/sim.log" 2>&1 &
+    java $(jvm_cpu_opts "$sim_mask") -jar "$sim_jar" --server.port="$sim_port" --channelsim.core.base-url="$core" >> "$out/sim.log" 2>&1 &
     echo $! >> "$pids_file"
+    pin $! "$sim_mask"
     wait_up "$sim/actuator/health/readiness" channel-simulator
 }
 
@@ -158,6 +183,10 @@ mongo_eval "
   }
   db.inventory_days.insertMany(days); db.rate_versions.insertMany(rates);" > /dev/null
 
+if [ -n "$mongo_cpus" ]; then
+    docker update --cpus "$mongo_cpus" "$($compose ps -q mongo)" > /dev/null
+    log "CPU 상한: Mongo ${mongo_cpus}코어 · k6 ${k6_cpus}코어 · core 마스크 $core_mask · 시뮬레이터 마스크 $sim_mask"
+fi
 start_sim
 start_core
 
@@ -182,7 +211,7 @@ case "$mode" in
 esac
 
 log "k6 시작 ($k6_image)"
-MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
+MSYS_NO_PATHCONV=1 docker run --rm ${k6_cpus:+--cpus "$k6_cpus"} --add-host=host.docker.internal:host-gateway \
     -v "$(hostpath "$root/scripts/k6"):/scripts:ro" -v "$(hostpath "$out"):/out" \
     -e SIM_URL="http://host.docker.internal:$sim_port" -e CORE_URL="http://host.docker.internal:$core_port" \
     -e ROOM_TYPES="$rooms" -e START_DATE="$start_date" -e DAYS="$days" -e VUS="$vus" -e DURATION="$duration" -e CANCEL_RATIO="$cancel_ratio" \
@@ -269,6 +298,7 @@ cat > "$out/result.json" <<EOF
   "finalCheckerExitCode": $final_code, "finalViolations": "$(violations_by_check "$out/checker-final.txt")",
   "samplesDuringTraffic": $sample_count, "samplesWithChannelMismatch": $mismatch_samples, "samplesWithOverConfirm": $over_samples,
   "profile": "$profile", "cancelRatio": $cancel_ratio, "coreArgs": "${CORE_ARGS:-}",
+  "cpuLimits": "${mongo_cpus:+mongo=$mongo_cpus k6=$k6_cpus core=$core_mask sim=$sim_mask}",
   "propagationP95Seconds": "$p95",
   "stageP95Seconds": "$stages",
   "dispatchStepP95Seconds": "$dispatch_steps", "dispatchAvgEventsPerRound": "$dispatch_avg_events",
