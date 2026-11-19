@@ -67,6 +67,22 @@ class DeliveryMetricsTest(
     }
 
     @Test
+    fun `전파 지연 히스토그램에 판정 기준 2초 경계가 있어 2초 미만 비율을 정확히 센다`() {
+        // 기본 버킷 경계는 1.79초·2.15초라 p95가 그 사이면 2초 기준 통과 여부를 알 수 없다 (Phase 3 U0 재판정)
+        fx.room("rt-1", checkIn, days = 1, total = 5)
+        fun underTwoSeconds() = meterRegistry.find("staygate.delivery.propagation").tag("destination", "naver").timer()
+            ?.takeSnapshot()?.histogramCounts()?.singleOrNull { it.bucket(TimeUnit.SECONDS) == 2.0 }?.count() ?: 0.0
+        val before = underTwoSeconds()
+
+        holdOne()
+        dispatcher.runOnce()
+        clock.advance(Duration.ofMillis(1900))
+        worker.runOnce("naver")
+
+        assertThat(underTwoSeconds() - before).isEqualTo(1.0)
+    }
+
+    @Test
     fun `전파 지연을 디스패치·작업 대기·전송·기록·배치 단계로 나눠 남긴다`() {
         fx.room("rt-1", checkIn, days = 1, total = 5)
         fun timer(name: String, vararg tags: String) = meterRegistry.find(name).tags(*tags).timer()

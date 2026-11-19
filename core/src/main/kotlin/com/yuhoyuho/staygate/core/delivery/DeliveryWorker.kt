@@ -221,7 +221,9 @@ class DeliveryWorker(
 
     private fun recordPropagation(destination: String, since: Instant, now: Instant) {
         val timer = propagation.computeIfAbsent(destination) {
-            Timer.builder("staygate.delivery.propagation").tag("destination", it).publishPercentileHistogram().register(meterRegistry)
+            // 판정 기준(PLAN 6절, 정상 시 p95 < 2초) 경계를 버킷에 넣어 2초 미만 비율을 정확히 센다 (기본 경계는 1.79·2.15초)
+            Timer.builder("staygate.delivery.propagation").tag("destination", it).publishPercentileHistogram()
+                .serviceLevelObjectives(PROPAGATION_TARGET).register(meterRegistry)
         }
         timer.record(Duration.between(since, now).coerceAtLeast(Duration.ZERO))
     }
@@ -258,6 +260,7 @@ class DeliveryWorker(
 
     private companion object {
         val log = LoggerFactory.getLogger(DeliveryWorker::class.java)
+        val PROPAGATION_TARGET: Duration = Duration.ofSeconds(2)
         const val MAX_ROUNDS_PER_TICK = 50
     }
 }
