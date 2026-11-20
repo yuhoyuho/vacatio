@@ -32,7 +32,8 @@ object ModelBEvents {
         checkIn: LocalDate = CHECK_IN,
         checkOut: LocalDate = CHECK_IN.plusDays(2),
         quantity: Int = 1,
-        reportedTotal: Long = 200_000,
+        // 기본값은 Fixtures 1박 요금(100,000) × 박 수 = 중앙 가격과 같은 금액 (가격 불일치 없음)
+        reportedTotal: Long = 100_000L * java.time.temporal.ChronoUnit.DAYS.between(checkIn, checkOut),
         eventId: String = "$ext-v$version-$status",
         occurredAt: String = "2026-12-01T02:59:00Z",
     ) = ChannelReservationEvent(eventId, ext, version, status, roomTypeId, checkIn.toString(), checkOut.toString(), quantity, reportedTotal, occurredAt)

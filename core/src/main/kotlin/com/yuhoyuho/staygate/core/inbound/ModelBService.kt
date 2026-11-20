@@ -217,6 +217,10 @@ class ModelBService(
             event.nights.forEach { night -> if (!inventory.secure(event.roomTypeId, night, reservationId, now)) throw SecureFailed(night) }
         }
         val status = if (secure) ReservationStatus.CONFIRMED else ReservationStatus.PENDING_REVIEW
+        val price = centralPrice(event)
+        val missingRates = price.nightlyPrices.filter { it.rateVersionId.isEmpty() }.map { it.date }
+        // 가격 불일치 (PLAN 5.6, 구현 명세 4.6): 자동 보정하지 않고 표시·검토만 한다. 확보 결과와 독립이다
+        val priceMismatch = missingRates.isNotEmpty() || price.total != event.reportedTotal
         val reservation = mongoTemplate.insert(
             Reservation(
                 reservationId = reservationId,
@@ -229,10 +233,11 @@ class ModelBService(
                 checkOut = StayDates.key(event.checkOut),
                 nights = event.nights.map(StayDates::key),
                 quantity = event.quantity,
-                priceSnapshot = centralPrice(event),
+                priceSnapshot = price,
                 status = status,
                 channelModel = ChannelModel.B,
                 reportedTotal = event.reportedTotal,
+                priceMismatch = priceMismatch,
                 externalConfirmedAt = event.occurredAt,
                 version = 1,
                 createdAt = now,
@@ -242,6 +247,12 @@ class ModelBService(
         // PENDING_REVIEW 이벤트도 기록한다(타임라인·버전 연속성). 채널로 보내지는 않는다 (D-6, OutboxDispatcher)
         outbox.reservation(reservationId, reservation.version, status.name)
         if (!secure) reviews.open(ReviewType.MODEL_B_CONFLICT, reservationId, event.channel, conflictDetail(event), now)
+        if (priceMismatch) {
+            val detail = "채널 금액 ${event.reportedTotal} ≠ 중앙 가격 ${price.total}" +
+                (if (missingRates.isEmpty()) "" else " (요금 없음: $missingRates)") + " ${event.channel}/${event.externalReservationId}"
+            reviews.open(ReviewType.PRICE_MISMATCH, reservationId, event.channel, detail, now)
+            meterRegistry.counter("staygate.modelb.price.mismatch", "channel", event.channel).increment()
+        }
         meterRegistry.counter("staygate.reservation.transitions", "from", "RECEIVED", "to", status.name).increment()
         return reservation
     }
