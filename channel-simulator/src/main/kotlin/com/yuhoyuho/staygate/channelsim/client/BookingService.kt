@@ -1,6 +1,7 @@
 package com.yuhoyuho.staygate.channelsim.client
 
 import com.yuhoyuho.staygate.channelsim.fault.FaultInjector
+import com.yuhoyuho.staygate.contracts.channel.ChannelApiPaths
 import com.yuhoyuho.staygate.contracts.channel.Channels
 import io.micrometer.core.instrument.MeterRegistry
 import org.springframework.http.HttpStatus
@@ -70,7 +71,7 @@ class BookingService(
         if (quote.status != 201 || quoteId == null) return result(if (quote.status == 0) "UNREACHABLE" else "QUOTE_FAILED")
 
         val ext = "$ch-${UUID.randomUUID()}"
-        val holdPath = "/channel-api/$ch/holds"
+        val holdPath = ChannelApiPaths.holds(ch)
         val holdBody = """{"externalReservationId":"$ext","quoteId":"$quoteId"}"""
         val hold = retrying(calls) { maybeDuplicated(ch, calls) { core.signed(ch, "POST", holdPath, holdBody) } }
         val reservationId = hold.text("reservationId")
