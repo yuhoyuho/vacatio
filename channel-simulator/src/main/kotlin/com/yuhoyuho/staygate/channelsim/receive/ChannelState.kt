@@ -58,13 +58,23 @@ class ChannelState(val name: String, private val commandCapacity: Int = 100_000)
 
     /**
      * 모델 B 판매 (구현 명세 6절): 모든 숙박일의 노출값이 1 이상이면 한꺼번에 1씩 줄이고 true. 하나라도 없거나 0이면 아무것도 바꾸지 않는다.
-     * 반영 버전(appliedVersion)은 그대로 둔다 → core가 다음 버전을 보내면 그 값으로 덮인다 (채널은 자기 재고 기준으로 판다).
+     *
+     * 채널 자체 판매로 바뀐 값은 어떤 core 버전과도 맞지 않는다 → 반영 버전을 "모름(-1)"으로 둔다 (ADR 0012-14).
+     * - 그대로 두면 같은 버전·다른 값이 되어 대사가 corrupt로만 세고 고치지 않는다 (ADR 0008-9). 판매가 core 재고를 바꾸지 않는 경우
+     *   (PENDING_REVIEW, 취소가 먼저 도착, 판매 직후 취소)에는 core가 새 버전을 보낼 일도 없어 불일치가 영구히 남는다
+     * - -1이면 대사가 뒤처짐으로 보고 다시 열어 워커가 최신 값을 보낸다. 시뮬레이터 재시작으로 상태를 잃은 경우와 같은 복구 경로다
+     * - 그 버전의 적용 기록도 지운다: 다시 받는 것은 상태를 잃은 뒤의 재수신이지 같은 명령의 중복 적용이 아니다
      */
     @Synchronized
     fun sellLocally(roomTypeId: String, dates: List<String>): Boolean {
         val keys = dates.map { inventoryKey(roomTypeId, it) }
         if (keys.any { (inventory[it]?.available ?: 0) < 1 }) return false
-        keys.forEach { key -> inventory.computeIfPresent(key) { _, entry -> entry.copy(available = entry.available - 1) } }
+        keys.forEach { key ->
+            inventory.computeIfPresent(key) { _, entry ->
+                appliedVersions.remove("INVENTORY:$key@${entry.appliedVersion}")
+                entry.copy(available = entry.available - 1, appliedVersion = UNKNOWN_VERSION)
+            }
+        }
         return true
     }
 
@@ -113,6 +123,10 @@ class ChannelState(val name: String, private val commandCapacity: Int = 100_000)
     }
 
     private fun inventoryKey(roomTypeId: String, date: String) = "$roomTypeId:$date"
+
+    private companion object {
+        const val UNKNOWN_VERSION = -1L
+    }
 }
 
 /** 채널 8개의 수신 상태. `/admin/reset`은 시뮬레이터 재시작과 같은 효과다 (ADR 0008-4). */

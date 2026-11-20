@@ -97,6 +97,20 @@ class ModelBChannelTest(
     }
 
     @Test
+    fun `판매로 바뀐 노출값은 반영 버전을 모름으로 표시해 core가 같은 버전을 다시 보내도 적용된다`() {
+        bookResult()
+        val sold = store.channel("airbnb")!!.inventory("rt-1", "2026-12-24")!!
+        // 채널 자체 판매로 바뀐 값은 어떤 core 버전과도 맞지 않는다 → 대사가 뒤처짐(appliedVersion < core)으로 보고 다시 연다
+        assertThat(sold.appliedVersion).isEqualTo(-1)
+
+        val again = store.channel("airbnb")!!.applyInventory("rt-1", "2026-12-24", InventoryCommand("cmd-refresh", 1, 1))
+
+        assertThat(again.result.name).isEqualTo("APPLIED")
+        assertThat(store.channel("airbnb")!!.inventory("rt-1", "2026-12-24")!!.available).isEqualTo(1)
+        assertThat(store.channel("airbnb")!!.stats().duplicateApplies).isZero() // 상태를 잃은 뒤 다시 받은 것이지 중복 적용이 아니다
+    }
+
+    @Test
     fun `노출 재고가 0이면 팔지 않는다`() {
         bookResult()
 

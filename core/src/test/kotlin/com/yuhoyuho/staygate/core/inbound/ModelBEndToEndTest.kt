@@ -174,6 +174,29 @@ class ModelBEndToEndTest(
     }
 
     @Test
+    fun `판매가 core 재고를 바꾸지 않아도(PENDING_REVIEW) 채널이 줄인 노출값을 대사가 core 값으로 맞춘다`() {
+        fx.room("rt-1", day, days = 1, total = 1)
+        exposeToModelBChannels()
+        bookB("airbnb")
+        bookB("booking") // 확보 실패 → PENDING_REVIEW. core 재고 버전은 그대로다
+        idle()
+        assertThat(fx.reservations().count { it.status == ReservationStatus.PENDING_REVIEW }).isEqualTo(1)
+
+        exposeToModelBChannels() // 재고 이벤트 전송 + 대사(채널 판매로 반영 버전을 모르게 된 날짜를 다시 연다)
+        reconciler.runOnce(ReconciliationTrigger.MANUAL)
+        dispatcher.runOnce()
+        modelB.forEach { worker.runOnce(it) }
+
+        val coreAvailable = fx.day("rt-1", day).exposedAvailable()
+        modelB.forEach { ch ->
+            val entry = json.readTree(simulator.send("GET", "/channels/$ch/inventory/rt-1/$day").body())
+            assertThat(entry.get("available").asInt()).`as`("$ch 노출").isEqualTo(coreAvailable)
+            assertThat(entry.get("appliedVersion").asLong()).`as`("$ch 버전").isEqualTo(fx.day("rt-1", day).version)
+        }
+        assertThat(json.readTree(simulator.send("GET", "/admin/stats").body()).get("booking").get("duplicateApplies").asLong()).isZero()
+    }
+
+    @Test
     fun `웹훅 중복과 응답 유실 재전송이 섞여도 예약은 외부 확정마다 하나다`() {
         fx.room("rt-1", day, days = 1, total = 10)
         exposeToModelBChannels()

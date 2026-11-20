@@ -8,6 +8,10 @@
 #                → 중앙 승인 모델(A)에서 초과 확정 0, 종료 후 2분 내 채널 불일치 0, 트래픽 중 불일치 비율 기록
 #   isolation    naver만 100% 타임아웃 → 다른 채널 전파 p95 < 2초 (한 채널 장애가 다른 채널에 영향 없음)
 #   kill-worker  트래픽 중 core 프로세스를 강제 종료(kill -9)했다가 재시작 → 유실 0(수렴)·중복 적용 0
+#   modelb       airbnb·booking을 모델 B(채널 선확정)로 띄우고 웹훅 지연 3초·중복·순서 역전·응답 유실을 주입 (Phase 3, ADR 0012)
+#                → 모든 외부 판매가 core에 도착(외부 상태 수 = 판매 수), 외부 확정인데 예약이 없는 미탐지 0, 웹훅 최종 실패 0,
+#                  검사기 위반 0(중앙 재고 초과 0·PENDING_REVIEW 원장 0·외부 상태 일관성), 수렴. 탐지(PENDING_REVIEW) 수·탐지 지연 p95는 기록
+#                MODEL_B_CHANNELS(기본 airbnb,booking) MODEL_B_RATIO(기본 0.3) MODELB_FAULTS(웹훅 장애 JSON)
 #
 # 전제: Mongo(rs0)·Redis가 떠 있다 (docker compose -f infra/docker-compose.yml up -d mongo redis [prometheus])
 # 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT PROFILE SKIP_BUILD
@@ -22,7 +26,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mode="${1:-faults}"
-case "$mode" in normal|faults|isolation|kill-worker) ;; *) echo "알 수 없는 모드: $mode" >&2; exit 2 ;; esac
+case "$mode" in normal|faults|isolation|kill-worker|modelb) ;; *) echo "알 수 없는 모드: $mode" >&2; exit 2 ;; esac
+# 모델 B 채널은 modelb 모드에서만 둔다. 다른 모드는 Phase 2와 같다 (전부 모델 A)
+if [ "$mode" = modelb ]; then model_b="${MODEL_B_CHANNELS:-airbnb,booking}"; else model_b=""; fi
 
 vus="${VUS:-50}"
 duration="${DURATION:-10m}"
@@ -97,7 +103,7 @@ wait_up() {
 start_core() {
     java $(jvm_cpu_opts "$core_mask") -jar "$core_jar" --server.port="$core_port" \
         --staygate.channels.base-url="$sim" \
-        --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" ${CORE_ARGS:-} \
+        --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" ${model_b:+--staygate.channels.model-b=$model_b} ${CORE_ARGS:-} \
         >> "$out/core.log" 2>&1 &
     echo $! > "$out/core.pid"
     echo $! >> "$pids_file"
@@ -106,7 +112,8 @@ start_core() {
 }
 
 start_sim() {
-    java $(jvm_cpu_opts "$sim_mask") -jar "$sim_jar" --server.port="$sim_port" --channelsim.core.base-url="$core" >> "$out/sim.log" 2>&1 &
+    java $(jvm_cpu_opts "$sim_mask") -jar "$sim_jar" --server.port="$sim_port" --channelsim.core.base-url="$core" \
+        ${model_b:+--channelsim.model-b=$model_b} >> "$out/sim.log" 2>&1 &
     echo $! >> "$pids_file"
     pin $! "$sim_mask"
     wait_up "$sim/actuator/health/readiness" channel-simulator
@@ -211,6 +218,14 @@ case "$mode" in
     isolation)
         curl -fs -X PUT "$sim/admin/faults/naver" -H 'Content-Type: application/json' -d '{"timeoutRate":1.0,"timeoutDelayMs":3000}' > /dev/null
         log "장애 주입: naver 100% 타임아웃" ;;
+    modelb)
+        # 웹훅 지연 = 노출 재고가 늦게 갱신되는 효과 → 채널이 이미 팔린 재고를 판다 (모델 B 초과 판매 재현)
+        mb_default='{"webhookDelayMs":3000,"webhookDuplicateRate":0.1,"webhookReorderRate":0.1,"webhookLossRate":0.05}'
+        mb_faults="${MODELB_FAULTS:-$mb_default}"
+        for ch in ${model_b//,/ }; do
+            curl -fs -X PUT "$sim/admin/faults/$ch" -H 'Content-Type: application/json' -d "$mb_faults" > /dev/null
+        done
+        log "모델 B 채널 $model_b, 웹훅 장애: $mb_faults" ;;
 esac
 
 log "k6 시작 ($k6_image)"
@@ -218,6 +233,7 @@ MSYS_NO_PATHCONV=1 docker run --rm ${k6_cpus:+--cpus "$k6_cpus"} --add-host=host
     -v "$(hostpath "$root/scripts/k6"):/scripts:ro" -v "$(hostpath "$out"):/out" \
     -e SIM_URL="http://host.docker.internal:$sim_port" -e CORE_URL="http://host.docker.internal:$core_port" \
     -e ROOM_TYPES="$rooms" -e START_DATE="$start_date" -e DAYS="$days" -e VUS="$vus" -e DURATION="$duration" -e CANCEL_RATIO="$cancel_ratio" \
+    -e MODEL_B_CHANNELS="$model_b" -e MODEL_B_RATIO="${MODEL_B_RATIO:-0.3}" \
     "$k6_image" run --quiet /scripts/phase2.js > "$out/k6.log" 2>&1 &
 k6_pid=$!
 echo $k6_pid >> "$pids_file"
@@ -249,6 +265,13 @@ k6_code=0
 wait "$k6_pid" || k6_code=$?
 log "k6 종료 코드 $k6_code ($(grep 'k6 summary' "$out/k6.log" | tail -1))"
 
+# 모델 B: 채널이 아직 보내지 않은 웹훅(지연·재시도 중)이 다 나갈 때까지 기다린다. 그 전에는 판매 수와 core 기록을 비교할 수 없다
+mb_outstanding() { curl -fs "$sim/admin/model-b/stats" | grep -o '"outstanding":[0-9]*' | head -1 | cut -d: -f2; }
+if [ -n "$model_b" ]; then
+    for _ in $(seq 1 120); do [ "$(mb_outstanding)" = "0" ] && break; sleep 1; done
+    log "모델 B 웹훅 대기 남음: $(mb_outstanding)"
+fi
+
 curl -fs -X DELETE "$sim/admin/faults" > /dev/null
 log "장애 해제 → 수렴 대기 (상한 ${converge_limit}초, 10초 간격 검사)"
 # 수렴 = 남은 HOLD 0건(트래픽 종료 뒤 만료로 생기는 재고 변경까지 끝남) + 채널 수렴 검사 통과.
@@ -275,6 +298,27 @@ stats="$(curl -fs "$sim/admin/stats")"
 echo "$stats" > "$out/sim-stats.json"
 dup_applies=$(echo "$stats" | grep -o '"duplicateApplies":[0-9]*' | awk -F: '{s += $2} END {print s + 0}')
 anomalies=$(grep -o '"bookingAnomalies": *[0-9]*' "$out/k6-summary.json" 2>/dev/null | grep -o '[0-9]*$' || echo "?")
+
+# 모델 B 판정 재료 (ADR 0012): 시뮬레이터가 센 외부 판매 vs core 기록. 탐지 = 확보 실패로 PENDING_REVIEW를 새로 만든 수(누적)
+mb_sold=0; mb_failed=0; mb_reordered=0; mb_states=0; mb_undetected=0; mb_confirmed=0; mb_pending=0; mb_cancelled=0; mb_price=0; mb_conflicts=0
+mb_detection="n/a"
+if [ -n "$model_b" ]; then
+    mb_stats="$(curl -fs "$sim/admin/model-b/stats")"
+    echo "$mb_stats" > "$out/sim-model-b-stats.json"
+    mb_field() { for ch in ${model_b//,/ }; do echo "$mb_stats" | grep -o "\"$ch\":{[^}]*" | grep -o "\"$1\":[0-9]*" | cut -d: -f2; done | awk '{s += $1} END {print s + 0}'; }
+    mb_sold=$(mb_field sold); mb_failed=$(mb_field failedWebhooks); mb_reordered=$(mb_field reordered)
+    read -r mb_states mb_undetected mb_confirmed mb_pending mb_cancelled mb_price <<< "$(mongo_eval "
+      const b = '$model_b'.split(',');
+      const r = s => db.reservations.countDocuments({channelModel: 'B', status: s});
+      print([
+        db.external_reservation_states.countDocuments({channel: {\$in: b}}),
+        db.external_reservation_states.countDocuments({channel: {\$in: b}, lastExternalStatus: 'CONFIRMED', reservationId: null}),
+        r('CONFIRMED'), r('PENDING_REVIEW'), r('CANCELLED'),
+        db.review_items.countDocuments({type: 'PRICE_MISMATCH'}),
+      ].join(' '))" | tail -1)"
+    mb_conflicts=$(curl -fs "$core/actuator/prometheus" | awk '/^staygate_inbound_events_total\{/ && /result="conflict"/ {s += $NF} END {printf "%d", s}')
+    mb_detection="$(p95_from "$out/buckets-before.txt" "$out/buckets-after.txt" staygate_modelb_detection | tr ' ' '\n' | grep -E '^all=' | tr -d '\n' || true)"
+fi
 sample_count=$(( $(wc -l < "$samples") - 1 ))
 mismatch_samples=$(awk -F'\t' 'NR > 1 && $3 > 0' "$samples" | wc -l | tr -d ' ')
 over_samples=$(awk -F'\t' 'NR > 1 && $4 > 0' "$samples" | wc -l | tr -d ' ')
@@ -308,6 +352,9 @@ cat > "$out/result.json" <<EOF
   "stageP95Seconds": "$stages",
   "dispatchStepP95Seconds": "$dispatch_steps", "dispatchAvgEventsPerRound": "$dispatch_avg_events",
   "simulatorDuplicateApplies": $dup_applies,
+  "modelB": { "channels": "$model_b", "sold": $mb_sold, "externalStates": $mb_states, "undetected": $mb_undetected,
+              "detectedConflicts": $mb_conflicts, "confirmed": $mb_confirmed, "pendingReview": $mb_pending, "cancelled": $mb_cancelled,
+              "priceMismatchItems": $mb_price, "reorderedSales": $mb_reordered, "failedWebhooks": $mb_failed, "detectionP95Seconds": "$mb_detection" },
   "prometheusPropagationBucketSeries": "$prom_buckets"
 }
 EOF
@@ -322,6 +369,12 @@ tee -a "$out/run.log" < "$out/mongo-commands.txt"
 [ "$dup_applies" -eq 0 ] || fail "시뮬레이터 중복 적용 $dup_applies건"
 [ "$k6_code" -eq 0 ] || fail "k6 실패 (이상 신호 또는 실행 오류, 종료 코드 $k6_code)"
 case "$mode" in
+    modelb)
+        # 모델 B는 초과 판매를 막지 못한다. 보장은 "모든 외부 판매를 받아 중앙 재고는 넘치지 않고, 확보 못 한 건은 빠짐없이 PENDING_REVIEW"
+        [ "$mb_failed" -eq 0 ] || fail "채널이 끝내 보내지 못한 웹훅 $mb_failed건"
+        [ "$mb_states" -eq "$mb_sold" ] || fail "외부 판매 $mb_sold건 중 core에 기록된 외부 상태 $mb_states건 (누락)"
+        [ "$mb_undetected" -eq 0 ] || fail "외부 확정인데 예약이 없는 외부 상태 $mb_undetected건 (미탐지)"
+        [ "$mb_conflicts" -gt 0 ] || log "주의: 이번 실행에서는 확보 실패(초과 판매)가 재현되지 않았다 (탐지 0건)" ;;
     normal)
         echo "$p95" | grep -oE 'all=[0-9.]+' | awk -F= '{exit !($2 < 2)}' || fail "정상 시 전파 p95가 2초 이상: $p95" ;;
     isolation)
