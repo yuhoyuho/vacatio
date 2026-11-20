@@ -1,0 +1,85 @@
+{
+  "uid": "staygate-phase3",
+  "title": "StayGate · Phase 3 모델 B·리뷰 큐·운영자 처리",
+  "description": "모델 B 수신 결과(applied·conflict·duplicate·stale), 탐지 지연 p95(외부 확정 → PENDING_REVIEW 커밋), 리뷰 큐 크기, 처리 결과, 운영자 API 결과, 채널 판매 수. 지표 이름은 GrafanaPhase3DashboardTest·ModelBMetricsTest가 앱 코드와 맞춰 본다. 모델 B는 초과 판매를 막지 못하고 탐지·보류·운영자 처리를 보장한다 (\"초과 확정 0\"은 중앙 승인 모델(A)에서만).",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "모델 B 수신 결과 (초당, 채널·결과별)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (channel, result) (rate(staygate_inbound_events_total[1m]))", "legendFormat": "{{channel}} {{result}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "탐지 지연 p95 (외부 확정 → PENDING_REVIEW 커밋, 채널별, 초)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le, channel) (rate(staygate_modelb_detection_seconds_bucket[1m])))", "legendFormat": "{{channel}}" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(staygate_modelb_processing_seconds_bucket[1m])))", "legendFormat": "수신 처리 p95" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "리뷰 큐 열린 항목 (종류별)",
+      "gridPos": { "x": 0, "y": 8, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "max by (type) (staygate_review_open)", "legendFormat": "{{type}}" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "리뷰 처리 (분당, 종류·결과별)",
+      "gridPos": { "x": 8, "y": 8, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (type, resolution) (increase(staygate_review_resolved_total[1m]))", "legendFormat": "{{type}} {{resolution}}" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "운영자 API 결과 (분당, 동작·결과별)",
+      "gridPos": { "x": 16, "y": 8, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (action, outcome) (increase(staygate_admin_actions_total[1m]))", "legendFormat": "{{action}} {{outcome}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "외부 확정(채널 판매) vs 수신 결과 (분당) — 탐지율 확인용",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (channel) (increase(channelsim_modelb_sold_total[1m]))", "legendFormat": "판매 {{channel}}" },
+        { "refId": "B", "expr": "sum by (to) (increase(staygate_reservation_transitions_total{from=\"RECEIVED\"}[1m]))", "legendFormat": "수신 → {{to}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "가격 불일치 (분당, 채널별)",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (channel) (increase(staygate_modelb_price_mismatch_total[1m]))", "legendFormat": "{{channel}}" }
+      ]
+    }
+  ]
+}
