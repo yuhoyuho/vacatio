@@ -60,6 +60,10 @@ ADR 0002는 모델 B(채널 선확정)의 흐름과 보장을 정했다. 외부 
     - 03: U0 장애 리포트 (작성됨, ADR 0011)
     - 04: 모델 B
     - PLAN 6절은 Phase 3 산출물을 "리포트 01~03"이라고 했다. 03을 U0 장애 리포트가 먼저 쓰면서 모델 B가 04로 밀렸다.
+13. **PLAN 5.2 상태 표에 `PENDING_REVIEW → CANCELLED`를 더한다.** (구현 중 추가)
+    - 운영자가 처리하기 전에 채널이 외부 예약을 취소하면 재고 이동 없이 CANCELLED가 된다. OPEN 리뷰 항목은 `EXTERNALLY_CANCELLED`로 닫힌다.
+    - PLAN 표대로라면 이 예약은 거절(REJECTING)을 거쳐야 하는데, 채널은 이미 취소했으므로 취소 요청을 다시 보낼 이유가 없다.
+    - 모델 B 채널은 모델 A 경로(`/holds`, confirm, cancel)도 쓸 수 없다 (409 `CHANNEL_MODEL_MISMATCH`). 조회는 허용한다.
 
 ## 대안과 기각 이유
 | 대안 | 기각 이유 |

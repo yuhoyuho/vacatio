@@ -14,7 +14,7 @@ import com.yuhoyuho.staygate.core.reservation.ReservationStatus.REJECTING
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 
-/** PLAN 5.2 상태 머신 허용표. 표에 없는 전이는 전부 거절한다. */
+/** PLAN 5.2 상태 머신 허용표 + ADR 0012-13(PENDING_REVIEW 중 외부 취소). 표에 없는 전이는 전부 거절한다. */
 class ReservationTransitionsTest {
 
     private val expected = setOf(
@@ -23,7 +23,7 @@ class ReservationTransitionsTest {
         ASSIGNED to CHECKED_IN, ASSIGNED to CANCELLED,
         CHECKED_IN to CHECKED_OUT,
         RECEIVED to CONFIRMED, RECEIVED to PENDING_REVIEW,
-        PENDING_REVIEW to CONFIRMED, PENDING_REVIEW to REJECTING,
+        PENDING_REVIEW to CONFIRMED, PENDING_REVIEW to REJECTING, PENDING_REVIEW to CANCELLED,
         REJECTING to REJECTED,
     )
 

@@ -26,7 +26,8 @@ private data class Entry(val roomTypeId: String, val date: String, val version: 
     val dayKey get() = "$roomTypeId:$date"
 }
 
-private data class Booking(val id: String, val roomTypeId: String, val nights: List<String>, val status: String, val quantity: Long)
+/** [channelModel]: 모델 B 예약이면 "B", 그 밖(모델 A 채널·API 예약, Phase 3 이전 문서)은 null. */
+private data class Booking(val id: String, val roomTypeId: String, val nights: List<String>, val status: String, val quantity: Long, val channelModel: String?)
 
 private fun Document.long(field: String): Long = (get(field) as? Number)?.toLong() ?: error("$field 필드가 숫자가 아닙니다: ${get(field)}")
 
@@ -39,7 +40,7 @@ private fun SnapshotContext.entries() = documents(Schema.INVENTORY_LEDGER).map {
 }
 
 private fun SnapshotContext.bookings() = documents(Schema.RESERVATIONS).map {
-    Booking(it.get("_id").toString(), it.getString("roomTypeId"), it.getList("nights", String::class.java), it.getString("status"), it.long("quantity"))
+    Booking(it.get("_id").toString(), it.getString("roomTypeId"), it.getList("nights", String::class.java), it.getString("status"), it.long("quantity"), it.getString("channelModel"))
 }
 
 /** 예약을 숙박일별 (roomTypeId:date → 수량) 합계로 편다. */
@@ -160,12 +161,23 @@ internal object LedgerReservationCheck : Check {
             val n = b.nights.size
             val count = entries.groupingBy { it.transition }.eachCount()
             fun c(t: String) = count[t] ?: 0
-            val ok = when (b.status) {
-                "HOLD" -> c("HOLD") == n && c("CONFIRM") == 0 && c("EXPIRE") == 0 && c("CANCEL") == 0
-                in Schema.CONFIRMED_LIKE -> c("HOLD") == n && c("CONFIRM") == n && c("EXPIRE") == 0 && c("CANCEL") == 0
-                "EXPIRED" -> c("HOLD") == n && c("EXPIRE") == n && c("CONFIRM") == 0 && c("CANCEL") == 0
-                "CANCELLED" -> c("HOLD") == n && c("CANCEL") == n && c("EXPIRE") == 0 && c("CONFIRM") in setOf(0, n)
-                else -> entries.isEmpty() // 재고를 잡은 적 없는 상태(모델 B 보류 등)는 원장이 없어야 한다
+            val ok = if (b.channelModel == "B") {
+                // 모델 B (ADR 0012-5): 확보는 SECURE로 confirmed를 바로 올린다. HOLD·CONFIRM·EXPIRE는 없다
+                val noModelA = c("HOLD") == 0 && c("CONFIRM") == 0 && c("EXPIRE") == 0
+                when (b.status) {
+                    in Schema.CONFIRMED_LIKE -> noModelA && c("SECURE") == n && c("CANCEL") == 0
+                    // 확보 뒤 외부 취소 = SECURE n + CANCEL n, 확보 전(PENDING_REVIEW) 외부 취소 = 원장 없음
+                    "CANCELLED" -> noModelA && c("SECURE") == c("CANCEL") && c("SECURE") in setOf(0, n)
+                    else -> entries.isEmpty() // PENDING_REVIEW·REJECTING·REJECTED: 재고를 잡은 적이 없다
+                }
+            } else {
+                c("SECURE") == 0 && when (b.status) {
+                    "HOLD" -> c("HOLD") == n && c("CONFIRM") == 0 && c("EXPIRE") == 0 && c("CANCEL") == 0
+                    in Schema.CONFIRMED_LIKE -> c("HOLD") == n && c("CONFIRM") == n && c("EXPIRE") == 0 && c("CANCEL") == 0
+                    "EXPIRED" -> c("HOLD") == n && c("EXPIRE") == n && c("CONFIRM") == 0 && c("CANCEL") == 0
+                    "CANCELLED" -> c("HOLD") == n && c("CANCEL") == n && c("EXPIRE") == 0 && c("CONFIRM") in setOf(0, n)
+                    else -> entries.isEmpty()
+                }
             }
             val outsideNights = entries.filter { it.date !in b.nights || it.roomTypeId != b.roomTypeId }
             if (!ok || outsideNights.isNotEmpty()) {

@@ -73,7 +73,25 @@ class InventoryOperations(
      * `held + confirmed + 1 <= total`일 때만 `held += 1`. 조건이 맞지 않거나 재고 문서가 없으면 false (= 매진).
      * 다른 트랜잭션이 같은 문서를 먼저 바꾸면 WriteConflict가 나서 TxRunner가 다시 시도한다.
      */
-    fun hold(roomTypeId: String, date: LocalDate, reservationId: String, at: Instant): Boolean {
+    fun hold(roomTypeId: String, date: LocalDate, reservationId: String, at: Instant): Boolean =
+        takeIfAvailable(roomTypeId, date, reservationId, LedgerTransition.HOLD, heldDelta = 1, confirmedDelta = 0, at)
+
+    /**
+     * 모델 B 재고 확보 (ADR 0012-5): HOLD와 같은 조건(`held + confirmed + 1 <= total`)으로 `confirmed += 1`.
+     * HOLD 중인 재고도 남은 재고에서 뺀다. 조건이 맞지 않거나 재고 문서가 없으면 false (= 확보 실패).
+     */
+    fun secure(roomTypeId: String, date: LocalDate, reservationId: String, at: Instant): Boolean =
+        takeIfAvailable(roomTypeId, date, reservationId, LedgerTransition.SECURE, heldDelta = 0, confirmedDelta = 1, at)
+
+    private fun takeIfAvailable(
+        roomTypeId: String,
+        date: LocalDate,
+        reservationId: String,
+        transition: LedgerTransition,
+        heldDelta: Int,
+        confirmedDelta: Int,
+        at: Instant,
+    ): Boolean {
         val query = BasicQuery(
             Document(
                 mapOf(
@@ -83,8 +101,8 @@ class InventoryOperations(
                 ),
             ),
         )
-        val updated = modify(query, heldDelta = 1, confirmedDelta = 0) ?: return false
-        record(updated, reservationId, LedgerTransition.HOLD, heldDelta = 1, confirmedDelta = 0, at)
+        val updated = modify(query, heldDelta, confirmedDelta) ?: return false
+        record(updated, reservationId, transition, heldDelta, confirmedDelta, at)
         return true
     }
 

@@ -37,7 +37,8 @@ object ReservationTransitions {
         ReservationStatus.ASSIGNED to setOf(ReservationStatus.CHECKED_IN, ReservationStatus.CANCELLED),
         ReservationStatus.CHECKED_IN to setOf(ReservationStatus.CHECKED_OUT),
         ReservationStatus.RECEIVED to setOf(ReservationStatus.CONFIRMED, ReservationStatus.PENDING_REVIEW),
-        ReservationStatus.PENDING_REVIEW to setOf(ReservationStatus.CONFIRMED, ReservationStatus.REJECTING),
+        // 확보 실패로 보류 중인 예약을 채널이 취소하면 재고 이동 없이 CANCELLED (구현 명세 4.2)
+        ReservationStatus.PENDING_REVIEW to setOf(ReservationStatus.CONFIRMED, ReservationStatus.REJECTING, ReservationStatus.CANCELLED),
         ReservationStatus.REJECTING to setOf(ReservationStatus.REJECTED),
     )
 
@@ -78,20 +79,54 @@ class TransitionService(
 
     /** HOLD·CONFIRMED에서 CANCELLED. 이전 상태에 따라 held 또는 confirmed를 반환한다. 이미 CANCELLED면 no-op. */
     fun cancel(reservationId: String, now: Instant = clock.nowMillis()): ReservationResponse = txRunner.run("cancel") {
-        // ASSIGNED 취소(객실 배정 해제 포함)는 Phase 4에서 붙인다
-        val before = transition(reservationId, setOf(ReservationStatus.HOLD, ReservationStatus.CONFIRMED), ReservationStatus.CANCELLED, now)
-        if (before == null) {
+        val cancelled = cancelWithin(reservationId, now)
+        if (cancelled == null) {
             val current = existing(reservationId)
             if (current.status == ReservationStatus.CANCELLED) return@run ReservationResponse.of(current)
             throw invalid(current, ReservationStatus.CANCELLED)
         }
+        ReservationResponse.of(cancelled)
+    }
+
+    /**
+     * 호출자의 트랜잭션 안에서 HOLD·CONFIRMED → CANCELLED + 재고 반환 (모델 B 외부 취소도 이것을 쓴다).
+     * 조건이 맞지 않으면 null이고 아무것도 바꾸지 않는다.
+     */
+    fun cancelWithin(reservationId: String, now: Instant): Reservation? {
+        // ASSIGNED 취소(객실 배정 해제 포함)는 Phase 4에서 붙인다
+        val before = transition(reservationId, setOf(ReservationStatus.HOLD, ReservationStatus.CONFIRMED), ReservationStatus.CANCELLED, now)
+            ?: return null
         before.nightDates().forEach { night ->
             when (before.status) {
                 ReservationStatus.HOLD -> inventory.releaseHeld(before.roomTypeId, night, reservationId, LedgerTransition.CANCEL, now)
                 else -> inventory.releaseConfirmed(before.roomTypeId, night, reservationId, now)
             }
         }
-        ReservationResponse.of(after(before, ReservationStatus.CANCELLED, now))
+        return after(before, ReservationStatus.CANCELLED, now)
+    }
+
+    /**
+     * 호출자의 트랜잭션 안에서 재고를 잡지 않은 상태끼리의 전이 (모델 B: PENDING_REVIEW → REJECTING·CANCELLED, REJECTING → REJECTED).
+     * 재고·원장은 바뀌지 않고 예약 버전과 Outbox만 남는다. 조건이 맞지 않으면 null.
+     */
+    fun moveWithin(reservationId: String, from: ReservationStatus, to: ReservationStatus, now: Instant): Reservation? {
+        check(!from.holdsInventory && !to.holdsInventory) { "재고를 잡는 상태는 moveWithin으로 바꿀 수 없다 $from → $to" }
+        val before = transition(reservationId, setOf(from), to, now) ?: return null
+        return after(before, to, now)
+    }
+
+    /**
+     * 호출자의 트랜잭션 안에서 PENDING_REVIEW → CONFIRMED (운영자 수용). 숙박일 오름차순으로 [secure]를 부르고,
+     * 한 날짜라도 실패하면 SOLD_OUT을 던져 호출자의 트랜잭션 전체를 abort한다 → 모든 날짜 변화 0 (ADR 0012, 구현 명세 4.5).
+     */
+    fun acceptWithin(reservationId: String, now: Instant): Reservation? {
+        val before = transition(reservationId, setOf(ReservationStatus.PENDING_REVIEW), ReservationStatus.CONFIRMED, now) ?: return null
+        before.nightDates().forEach { night ->
+            if (!inventory.secure(before.roomTypeId, night, reservationId, now)) {
+                throw StayGateException(ErrorCode.SOLD_OUT, "매진이라 수용할 수 없습니다 roomTypeId=${before.roomTypeId} date=$night")
+            }
+        }
+        return after(before, ReservationStatus.CONFIRMED, now)
     }
 
     /** `status == HOLD && expiresAt <= now`일 때만 EXPIRED. 만료 워커가 건마다 부른다. 이미 다른 전이가 이겼으면 false. */
