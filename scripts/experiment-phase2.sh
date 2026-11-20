@@ -52,6 +52,9 @@ run="$(date +%Y%m%d-%H%M%S)"
 out="$root/build/experiments/phase2/$mode-$run"
 mkdir -p "$out"
 core="http://localhost:$core_port"
+# 운영자 API 토큰 (ADR 0012-10). core는 STAYGATE_ADMIN_TOKEN을 읽는다 → 같은 값으로 띄우고 같은 값으로 부른다
+admin_token="${STAYGATE_ADMIN_TOKEN:-dev-only-admin-token}"
+export STAYGATE_ADMIN_TOKEN="$admin_token"
 sim="http://localhost:$sim_port"
 compose="docker compose -f $root/infra/docker-compose.yml"
 checker="$root/checker/build/install/checker/bin/checker"
@@ -191,7 +194,7 @@ start_sim
 start_core
 
 log "초기 재고 노출: 대사 1회 실행 후 수렴 대기"
-curl -fs -X POST "$core/admin/reconciliation-runs" > /dev/null
+curl -fs -X POST -H "X-Admin-Token: $admin_token" "$core/admin/reconciliation-runs" > /dev/null
 initial_ok=0
 for _ in $(seq 1 60); do
     if run_checker "$out/checker-initial.txt"; then initial_ok=1; break; fi

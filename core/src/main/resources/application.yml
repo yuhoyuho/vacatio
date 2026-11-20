@@ -30,6 +30,9 @@ staygate:
     ttl: 15m # PLAN 5.6
   reservation:
     hold-ttl: 10m # ADR 0007-7. 전량 판매 실험에서는 실험 시간보다 길게
+  # 운영자 API(/admin) 토큰 (ADR 0012-10). 개발용 기본값, 실험·배포는 환경변수로 덮는다
+  admin:
+    token: ${STAYGATE_ADMIN_TOKEN:dev-only-admin-token}
 
 management:
   endpoints:
