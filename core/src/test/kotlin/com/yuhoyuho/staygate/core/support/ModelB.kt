@@ -53,3 +53,20 @@ class ModelBWebhook(private val mockMvc: MockMvc, private val json: JsonMapper, 
         signature?.let { header(ChannelSignature.HEADER, it) }
     }
 }
+
+/** 운영자 API 호출 (ADR 0012-10). 테스트 기본 토큰은 application.yml의 개발용 기본값이다. */
+class AdminApi(private val mockMvc: MockMvc, private val token: String? = DEV_TOKEN) {
+
+    fun get(path: String): ResultActionsDsl = mockMvc.request(HttpMethod.GET, path) { token?.let { header(HEADER, it) } }
+
+    fun post(path: String, body: String = ""): ResultActionsDsl = mockMvc.request(HttpMethod.POST, path) {
+        contentType = MediaType.APPLICATION_JSON
+        content = body
+        token?.let { header(HEADER, it) }
+    }
+
+    companion object {
+        const val HEADER = "X-Admin-Token"
+        const val DEV_TOKEN = "dev-only-admin-token"
+    }
+}

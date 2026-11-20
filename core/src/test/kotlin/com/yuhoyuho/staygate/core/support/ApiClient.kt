@@ -31,6 +31,9 @@ class ApiClient(port: Int) {
 
     fun cancel(reservationId: String): ApiResponse = post("/reservations/$reservationId/cancel", "")
 
+    /** 운영자 API POST (X-Admin-Token 개발용 기본값). */
+    fun admin(path: String, body: String = ""): ApiResponse = post(path, body, AdminApi.HEADER to AdminApi.DEV_TOKEN)
+
     /** 서명된 모델 B 예약 이벤트 웹훅 (ADR 0012-2). [epochSeconds]는 테스트 시계 값을 넘긴다. */
     fun reservationEvent(channel: String, body: String, epochSeconds: Long): ApiResponse {
         val path = ChannelApiPaths.reservationEvents(channel)
