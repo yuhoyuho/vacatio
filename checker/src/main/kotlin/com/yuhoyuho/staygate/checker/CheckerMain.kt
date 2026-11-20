@@ -12,7 +12,7 @@ internal const val DEFAULT_URI = "mongodb://localhost:27017/staygate?directConne
 private const val DEFAULT_DATABASE = "staygate"
 
 /** 기본 불변식 (PLAN 7절, 구현 명세 6절). 실행 시에는 checksFor(env)가 채널 수렴 검사를 더할 수 있다. */
-internal val registeredChecks: List<Check> = phase1Checks
+internal val registeredChecks: List<Check> = consistencyChecks
 
 /** 우선순위: `--uri=` 인자 > `STAYGATE_MONGO_URI` > [DEFAULT_URI] */
 internal fun resolveUri(args: Array<String>, env: Map<String, String>): String =

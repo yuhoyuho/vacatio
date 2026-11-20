@@ -10,6 +10,7 @@ internal object Schema {
     const val INVENTORY_DAYS = "inventory_days"
     const val INVENTORY_LEDGER = "inventory_ledger"
     const val RESERVATIONS = "reservations"
+    const val EXTERNAL_STATES = "external_reservation_states"
 
     /**
      * 재고를 확정 수량으로 잡고 있는 상태 (PLAN 7절 초과 확정 정의 + CHECKED_OUT).

@@ -4,7 +4,7 @@ import com.mongodb.client.MongoClient
 import com.yuhoyuho.staygate.checker.CheckRunner
 import com.yuhoyuho.staygate.checker.Report
 import com.yuhoyuho.staygate.checker.SnapshotReader
-import com.yuhoyuho.staygate.checker.phase1Checks
+import com.yuhoyuho.staygate.checker.consistencyChecks
 import org.springframework.data.mongodb.core.MongoTemplate
 
 /**
@@ -13,5 +13,5 @@ import org.springframework.data.mongodb.core.MongoTemplate
  */
 object IndependentChecker {
     fun run(client: MongoClient, mongoTemplate: MongoTemplate): Report =
-        SnapshotReader.read(client, mongoTemplate.db.name) { CheckRunner(phase1Checks).run(it) }
+        SnapshotReader.read(client, mongoTemplate.db.name) { CheckRunner(consistencyChecks).run(it) }
 }
