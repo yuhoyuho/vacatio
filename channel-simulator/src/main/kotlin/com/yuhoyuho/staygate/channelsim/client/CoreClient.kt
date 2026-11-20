@@ -37,6 +37,16 @@ class CoreClientConfig
 @Component
 class CoreClient(private val properties: CoreClientProperties, private val json: JsonMapper) {
 
+    /** core 주소. 기본은 설정값이고, core가 랜덤 포트로 뜨는 통합 테스트만 `PUT /admin/core`로 바꾼다. */
+    @Volatile
+    private var target: String = properties.baseUrl
+
+    val baseUrl: String get() = target
+
+    fun redirect(baseUrl: String) {
+        target = baseUrl.trimEnd('/')
+    }
+
     data class Response(val status: Int, val body: JsonNode?) {
         val code: String? get() = body?.get("code")?.asString()
 
@@ -54,7 +64,7 @@ class CoreClient(private val properties: CoreClientProperties, private val json:
 
     /** 연결 실패·타임아웃은 상태 0으로 돌려준다 (재시도 판단은 호출 측). */
     private fun send(method: String, path: String, body: String, signature: String?): Response {
-        val request = HttpRequest.newBuilder(URI.create(properties.baseUrl + path))
+        val request = HttpRequest.newBuilder(URI.create(baseUrl + path))
             .timeout(properties.timeout)
             .header("Content-Type", "application/json")
             .apply { signature?.let { header(ChannelSignature.HEADER, it) } }

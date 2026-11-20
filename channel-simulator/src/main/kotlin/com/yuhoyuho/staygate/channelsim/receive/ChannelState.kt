@@ -56,6 +56,18 @@ class ChannelState(val name: String, private val commandCapacity: Int = 100_000)
 
     fun inventory(roomTypeId: String, date: String): InventoryEntry? = inventory[inventoryKey(roomTypeId, date)]
 
+    /**
+     * 모델 B 판매 (구현 명세 6절): 모든 숙박일의 노출값이 1 이상이면 한꺼번에 1씩 줄이고 true. 하나라도 없거나 0이면 아무것도 바꾸지 않는다.
+     * 반영 버전(appliedVersion)은 그대로 둔다 → core가 다음 버전을 보내면 그 값으로 덮인다 (채널은 자기 재고 기준으로 판다).
+     */
+    @Synchronized
+    fun sellLocally(roomTypeId: String, dates: List<String>): Boolean {
+        val keys = dates.map { inventoryKey(roomTypeId, it) }
+        if (keys.any { (inventory[it]?.available ?: 0) < 1 }) return false
+        keys.forEach { key -> inventory.computeIfPresent(key) { _, entry -> entry.copy(available = entry.available - 1) } }
+        return true
+    }
+
     fun inventory(): List<InventoryEntry> = inventory.values.sortedWith(compareBy({ it.roomTypeId }, { it.date }))
 
     fun reservation(reservationId: String): ReservationEntry? = reservations[reservationId]

@@ -27,10 +27,18 @@ data class FaultSettings(
     val duplicateRate: Double = 0.0,
     val replayOldRate: Double = 0.0,
     val confirmResponseLossRate: Double = 0.0,
+    // 모델 B 웹훅 (채널 → core, ADR 0012): 지연(노출 재고가 늦게 갱신되는 효과), 같은 eventId 중복, 취소 v2를 생성 v1보다 먼저, 첫 응답 유실 후 재전송
+    val webhookDelayMs: Long = 0,
+    val webhookDuplicateRate: Double = 0.0,
+    val webhookReorderRate: Double = 0.0,
+    val webhookLossRate: Double = 0.0,
 ) {
     fun validationError(): String? {
-        val rates = listOf(failureRate, timeoutRate, responseLossRate, delayedApplyRate, rejectRate, duplicateRate, replayOldRate, confirmResponseLossRate)
-        val delays = listOf(timeoutDelayMs, lossDelayMs, applyDelayMs, latencyMs)
+        val rates = listOf(
+            failureRate, timeoutRate, responseLossRate, delayedApplyRate, rejectRate, duplicateRate, replayOldRate, confirmResponseLossRate,
+            webhookDuplicateRate, webhookReorderRate, webhookLossRate,
+        )
+        val delays = listOf(timeoutDelayMs, lossDelayMs, applyDelayMs, latencyMs, webhookDelayMs)
         return when {
             rates.any { it !in 0.0..1.0 } -> "확률은 0~1이어야 합니다"
             failureRate + timeoutRate + responseLossRate + delayedApplyRate + rejectRate > 1.0 + 1e-9 -> "수신 장애 확률의 합이 1을 넘습니다"

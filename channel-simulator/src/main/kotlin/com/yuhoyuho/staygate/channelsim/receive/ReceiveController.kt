@@ -1,5 +1,6 @@
 package com.yuhoyuho.staygate.channelsim.receive
 
+import com.yuhoyuho.staygate.channelsim.modelb.ModelBChannel
 import com.yuhoyuho.staygate.channelsim.fault.Fault
 import com.yuhoyuho.staygate.channelsim.fault.FaultInjector
 import com.yuhoyuho.staygate.contracts.channel.ApplyResponse
@@ -22,7 +23,7 @@ import org.springframework.web.server.ResponseStatusException
  * 200 APPLIED / 409 STALE / 404 알 수 없는 채널·없는 리소스 / 400 본문 오류 (core는 400을 계약 오류로 보고 DLQ로 보낸다)
  */
 @RestController
-class ReceiveController(private val store: ChannelStore, private val faults: FaultInjector) {
+class ReceiveController(private val store: ChannelStore, private val faults: FaultInjector, private val modelB: ModelBChannel) {
 
     @PutMapping("/channels/{channel}/inventory/{roomTypeId}/{date}")
     fun putInventory(
@@ -47,7 +48,12 @@ class ReceiveController(private val store: ChannelStore, private val faults: Fau
         val state = state(channel)
         require(command.status.isNotBlank() && command.externalReservationId.isNotBlank(), "status·externalReservationId가 필요합니다")
         validate(command.commandId, command.version)
-        return withFaults(channel) { state.applyReservation(reservationId, command) }
+        return withFaults(channel) {
+            state.applyReservation(reservationId, command).also {
+                // 모델 B: 거절(REJECTING)을 처음 반영했을 때만 외부에서 취소하고 취소 웹훅을 보낸다 (재전송·STALE은 무시)
+                if (it.result == ApplyResult.APPLIED && !it.replayed) modelB.onReservationStatus(channel, command)
+            }
+        }
     }
 
     /**
