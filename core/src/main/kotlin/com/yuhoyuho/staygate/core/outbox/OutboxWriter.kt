@@ -4,12 +4,14 @@ import com.mongodb.client.model.IndexModel
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
 import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
+import com.yuhoyuho.staygate.core.common.time.nowMillis
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.data.annotation.Id
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.data.mongodb.core.mapping.Document
 import org.springframework.stereotype.Component
+import java.time.Clock
 import java.time.Instant
 import java.util.UUID
 
@@ -52,18 +54,23 @@ class OutboxSchema {
     )
 }
 
-/** 도메인 변경과 같은 트랜잭션 안에서만 부른다. 트랜잭션이 롤백되면 이벤트도 사라진다. */
+/**
+ * 도메인 변경과 같은 트랜잭션 안에서만 부른다. 트랜잭션이 롤백되면 이벤트도 사라진다.
+ *
+ * `occurredAt`은 **기록하는 시점**의 시각이다 (ADR 0010-1). 도메인 작업의 업무 시각(예: 만료 워커의 배치 시작 시각)을 쓰면
+ * 앞선 처리 시간이 전파 지연에 섞인다. PLAN 7절의 전파 지연은 "이벤트 생성"부터다. 기록 시점도 커밋보다 조금 이르므로 보수적이다.
+ */
 @Component
-class OutboxWriter(private val mongoTemplate: MongoTemplate) {
+class OutboxWriter(private val mongoTemplate: MongoTemplate, private val clock: Clock) {
 
-    fun reservation(reservationId: String, version: Long, type: String, at: Instant) =
-        write(AggregateType.RESERVATION, reservationId, version, type, at)
+    fun reservation(reservationId: String, version: Long, type: String) =
+        write(AggregateType.RESERVATION, reservationId, version, type)
 
-    fun inventory(roomTypeId: String, date: String, version: Long, at: Instant) =
-        write(AggregateType.INVENTORY, "$roomTypeId:$date", version, INVENTORY_CHANGED, at)
+    fun inventory(roomTypeId: String, date: String, version: Long) =
+        write(AggregateType.INVENTORY, "$roomTypeId:$date", version, INVENTORY_CHANGED)
 
-    private fun write(type: AggregateType, key: String, version: Long, eventType: String, at: Instant) {
-        mongoTemplate.insert(OutboxEvent(UUID.randomUUID().toString(), type, key, version, eventType, at))
+    private fun write(type: AggregateType, key: String, version: Long, eventType: String) {
+        mongoTemplate.insert(OutboxEvent(UUID.randomUUID().toString(), type, key, version, eventType, clock.nowMillis()))
     }
 
     companion object {

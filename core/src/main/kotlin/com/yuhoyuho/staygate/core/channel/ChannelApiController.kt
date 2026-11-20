@@ -2,6 +2,7 @@ package com.yuhoyuho.staygate.core.channel
 
 import com.yuhoyuho.staygate.contracts.ChannelSignature
 import com.yuhoyuho.staygate.contracts.channel.ChannelHoldRequest
+import com.yuhoyuho.staygate.contracts.channel.ChannelModel
 import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.reservation.HoldCommand
@@ -67,7 +68,15 @@ class ChannelApiController(
     private val reservations: ReservationStore,
     private val json: JsonMapper,
     private val meterRegistry: MeterRegistry,
+    private val properties: ChannelProperties,
 ) {
+
+    /** 모델 B 채널은 HOLD·확정·취소 경로를 쓸 수 없다. 예약 이벤트 웹훅 하나로만 알린다 (ADR 0012-1). 조회는 막지 않는다. */
+    private fun requireModelA(channel: String) {
+        if (properties.model(channel) != ChannelModel.A) {
+            throw StayGateException(ErrorCode.CHANNEL_MODEL_MISMATCH, "모델 B 채널은 예약 이벤트 웹훅을 쓰세요 channel=$channel")
+        }
+    }
 
     @PostMapping("/holds")
     fun hold(
@@ -77,6 +86,7 @@ class ChannelApiController(
         request: HttpServletRequest,
     ): ResponseEntity<ReservationResponse> = handle(channel, "hold") {
         verifier.verify(channel, request, body.orEmpty(), signature)
+        requireModelA(channel)
         val hold = parse(body)
         val result = holds.hold(
             HoldCommand(
@@ -102,6 +112,7 @@ class ChannelApiController(
         request: HttpServletRequest,
     ): ResponseEntity<ReservationResponse> = handle(channel, "confirm") {
         verifier.verify(channel, request, body.orEmpty(), signature)
+        requireModelA(channel)
         ResponseEntity.ok(transitions.confirm(find(channel, externalReservationId).reservationId))
     }
 
@@ -114,6 +125,7 @@ class ChannelApiController(
         request: HttpServletRequest,
     ): ResponseEntity<ReservationResponse> = handle(channel, "cancel") {
         verifier.verify(channel, request, body.orEmpty(), signature)
+        requireModelA(channel)
         ResponseEntity.ok(transitions.cancel(find(channel, externalReservationId).reservationId))
     }
 

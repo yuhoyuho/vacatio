@@ -11,6 +11,7 @@ import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
 import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.inventory.InventoryDay
 import com.yuhoyuho.staygate.core.outbox.DeliveryStore
+import com.yuhoyuho.staygate.core.outbox.Reopen
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Tag
 import org.slf4j.LoggerFactory
@@ -129,8 +130,7 @@ class ChannelReconciler(
         var missing = 0
         var lagging = 0
         var corrupt = 0
-        var reopened = 0
-        val now = clock.nowMillis()
+        val toReopen = mutableListOf<Reopen>()
         days.forEach { day ->
             val key = "${day.roomTypeId}:${day.date}"
             val available = day.exposedAvailable()
@@ -157,8 +157,10 @@ class ChannelReconciler(
                 }
                 else -> null
             }
-            if (sentVersion != null && deliveries.reopen(channel, ResourceType.INVENTORY, key, day.version, sentVersion, now, snapshotAt)) reopened++
+            if (sentVersion != null) toReopen += Reopen(key, day.version, sentVersion)
         }
+        // 채널마다 bulk 한 번 (ADR 0010-4). 키마다 보내면 시드가 많은 실험(1,200일 × 8채널)에서 대사 한 번이 수 분 걸렸다
+        val reopened = deliveries.reopenAll(channel, ResourceType.INVENTORY, toReopen, clock.nowMillis(), snapshotAt)
         gauge(channel, "missing").set(missing.toLong())
         gauge(channel, "lagging").set(lagging.toLong())
         gauge(channel, "corrupt").set(corrupt.toLong())

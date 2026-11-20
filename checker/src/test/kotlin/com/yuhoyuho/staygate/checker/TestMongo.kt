@@ -26,7 +26,7 @@ object TestMongo {
     val database: MongoDatabase get() = client.getDatabase(DB)
 
     fun reset() {
-        listOf("inventory_days", "inventory_ledger", "reservations").forEach { name ->
+        listOf("inventory_days", "inventory_ledger", "reservations", "external_reservation_states").forEach { name ->
             database.getCollection(name).drop()
             database.createCollection(name)
         }
@@ -59,6 +59,30 @@ class Seed(private val db: MongoDatabase = TestMongo.database) {
     fun reservation(id: String, roomTypeId: String, nights: List<String>, status: String, quantity: Int = 1) = apply {
         db.getCollection("reservations").insertOne(
             Document(mapOf("_id" to id, "source" to "API", "roomTypeId" to roomTypeId, "nights" to nights, "status" to status, "quantity" to quantity)),
+        )
+    }
+
+    /** 모델 B 예약 (channelModel=B, source=CHANNEL). */
+    fun modelB(id: String, roomTypeId: String, nights: List<String>, status: String, channel: String = "airbnb", ext: String = "$channel-$id") = apply {
+        db.getCollection("reservations").insertOne(
+            Document(
+                mapOf(
+                    "_id" to id, "source" to "CHANNEL", "channel" to channel, "externalReservationId" to ext, "channelModel" to "B",
+                    "roomTypeId" to roomTypeId, "nights" to nights, "status" to status, "quantity" to 1,
+                ),
+            ),
+        )
+    }
+
+    /** 모델 B 외부 상태 (external_reservation_states). */
+    fun externalState(channel: String, ext: String, version: Long, status: String, reservationId: String?) = apply {
+        db.getCollection("external_reservation_states").insertOne(
+            Document(
+                mapOf(
+                    "channel" to channel, "externalReservationId" to ext, "lastExternalVersion" to version,
+                    "lastExternalStatus" to status, "reservationId" to reservationId,
+                ),
+            ),
         )
     }
 

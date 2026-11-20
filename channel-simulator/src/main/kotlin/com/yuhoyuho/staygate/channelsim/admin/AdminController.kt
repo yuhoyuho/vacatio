@@ -1,5 +1,7 @@
 package com.yuhoyuho.staygate.channelsim.admin
 
+import com.yuhoyuho.staygate.channelsim.client.CoreClient
+import com.yuhoyuho.staygate.channelsim.modelb.ModelBChannel
 import com.yuhoyuho.staygate.channelsim.fault.FaultInjector
 import com.yuhoyuho.staygate.channelsim.receive.ChannelStore
 import com.yuhoyuho.staygate.contracts.channel.Channels
@@ -9,6 +11,8 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.server.ResponseStatusException
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.PutMapping
+import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.ResponseStatus
 import org.springframework.web.bind.annotation.RestController
 
@@ -22,7 +26,7 @@ data class ChannelReport(
 )
 
 @RestController
-class AdminController(private val store: ChannelStore, private val faults: FaultInjector) {
+class AdminController(private val store: ChannelStore, private val faults: FaultInjector, private val modelB: ModelBChannel) {
 
     @GetMapping("/admin/stats")
     fun stats(): Map<String, ChannelReport> = Channels.ALL.associateWith { channel ->
@@ -40,6 +44,23 @@ class AdminController(private val store: ChannelStore, private val faults: Fault
     @ResponseStatus(HttpStatus.NO_CONTENT)
     fun reset() {
         store.reset()
+        modelB.reset()
         faults.resetCounts()
+    }
+}
+
+data class CoreAddress(val baseUrl: String)
+
+/** core 주소 변경 (core 통합 테스트가 랜덤 포트의 core를 가리키게 할 때만 쓴다). */
+@RestController
+class CoreAddressController(private val core: CoreClient) {
+
+    @PutMapping("/admin/core")
+    fun redirect(@RequestBody address: CoreAddress): CoreAddress {
+        // 서명된 채널 요청이 가는 곳이다 → 같은 PC의 core만 허용한다 (테스트가 랜덤 포트의 core를 가리킬 때만 쓴다, 코드 리뷰)
+        val host = runCatching { java.net.URI(address.baseUrl) }.getOrNull()?.takeIf { it.scheme == "http" || it.scheme == "https" }?.host
+        require(host == "localhost" || host == "127.0.0.1") { "baseUrl은 localhost의 http(s) 주소여야 합니다" }
+        core.redirect(address.baseUrl)
+        return CoreAddress(core.baseUrl)
     }
 }

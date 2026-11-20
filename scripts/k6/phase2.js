@@ -11,10 +11,16 @@ const ROOMS = (__ENV.ROOM_TYPES || '').split(',').filter((r) => r);
 const START = __ENV.START_DATE; // yyyy-MM-dd
 const DAYS = parseInt(__ENV.DAYS || '30', 10);
 const DIRECT_RATIO = parseFloat(__ENV.DIRECT_RATIO || '0.1');
-const CHANNELS = ['naver', 'yanolja', 'yeogi', 'airbnb', 'booking', 'agoda', 'expedia', 'trip'];
+const CANCEL_RATIO = parseFloat(__ENV.CANCEL_RATIO || '0.2');
+// 모델 B 채널 (Phase 3 modelb 모드, ADR 0012-1). 비어 있으면 Phase 2와 같다 (모든 채널 모델 A)
+const MODEL_B = (__ENV.MODEL_B_CHANNELS || '').split(',').filter((c) => c);
+const MODEL_B_RATIO = parseFloat(__ENV.MODEL_B_RATIO || '0');
+const CHANNELS = ['naver', 'yanolja', 'yeogi', 'airbnb', 'booking', 'agoda', 'expedia', 'trip'].filter((c) => !MODEL_B.includes(c));
 
 const anomalies = new Counter('booking_anomalies');
 const bookingErrors = new Counter('booking_errors');
+const modelBSold = new Counter('model_b_sold');
+const modelBSoldOutLocal = new Counter('model_b_sold_out_local');
 
 export const options = {
   scenarios: {
@@ -45,11 +51,12 @@ function stay() {
   return { checkIn, checkOut: addDays(checkIn, nights) };
 }
 
+/** HOLD만 20%, 확정 후 취소 CANCEL_RATIO(기본 20%), 나머지 확정. wide 프로파일은 취소를 늘려 매진을 늦춘다. */
 function action() {
   const r = Math.random();
-  if (r < 0.6) return 'CONFIRM';
-  if (r < 0.8) return 'HOLD_ONLY';
-  return 'CONFIRM_THEN_CANCEL';
+  if (r < 0.2) return 'HOLD_ONLY';
+  if (r < 0.2 + CANCEL_RATIO) return 'CONFIRM_THEN_CANCEL';
+  return 'CONFIRM';
 }
 
 /** core 공개 API 직접 호출 (API 예약). 결과 판정은 검사기가 한다. */
@@ -66,10 +73,36 @@ function direct(roomTypeId, s) {
   }
 }
 
+/**
+ * 모델 B 판매: 채널이 자기 노출 재고로 팔고 웹훅으로 알린다 (시뮬레이터 /admin/traffic/book-b).
+ * core 결과(CONFIRMED·PENDING_REVIEW)는 나중에 웹훅 응답으로 정해지므로 여기서는 판매 여부만 센다. 판정은 실험 스크립트가 한다.
+ */
+function modelB(roomTypeId, s) {
+  const res = http.post(
+    `${SIM}/admin/traffic/book-b`,
+    JSON.stringify({
+      channel: pick(MODEL_B), roomTypeId, checkIn: s.checkIn, checkOut: s.checkOut,
+      action: Math.random() < CANCEL_RATIO ? 'CONFIRM_THEN_CANCEL' : 'CONFIRM',
+    }),
+    JSON_HEADERS,
+  );
+  if (res.status !== 200) {
+    bookingErrors.add(1);
+    return;
+  }
+  if (res.json('outcome') === 'SOLD') modelBSold.add(1);
+  else modelBSoldOutLocal.add(1);
+}
+
 export default function () {
   const roomTypeId = pick(ROOMS);
   const s = stay();
-  if (Math.random() < DIRECT_RATIO) {
+  if (MODEL_B.length > 0 && Math.random() < MODEL_B_RATIO) {
+    modelB(roomTypeId, s);
+    return;
+  }
+  // 모든 채널이 모델 B면 모델 A 채널 예약은 없다 → 공개 API 직접 호출만 한다
+  if (CHANNELS.length === 0 || Math.random() < DIRECT_RATIO) {
     direct(roomTypeId, s);
     return;
   }
@@ -95,6 +128,8 @@ export function handleSummary(data) {
     httpDurationMs: values('http_req_duration'),
     bookingAnomalies: values('booking_anomalies').count || 0,
     bookingErrors: values('booking_errors').count || 0,
+    modelBSold: values('model_b_sold').count || 0,
+    modelBSoldOutLocal: values('model_b_sold_out_local').count || 0,
   };
   return {
     '/out/k6-summary.json': JSON.stringify(summary, null, 2),

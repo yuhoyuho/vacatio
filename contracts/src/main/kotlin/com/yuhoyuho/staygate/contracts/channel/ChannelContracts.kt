@@ -66,3 +66,46 @@ data class ChannelHoldRequest(
     val checkOut: String? = null,
     val quantity: Int? = null,
 )
+
+/** 채널 확정 모델 (ADR 0002). A = 중앙 승인(HOLD → confirm), B = 채널 선확정(예약 이벤트 웹훅). 채널마다 정한다 (ADR 0012-1). */
+enum class ChannelModel { A, B }
+
+/** 채널 API 경로. core 컨트롤러와 시뮬레이터 클라이언트가 같은 경로로 서명한다. */
+object ChannelApiPaths {
+    fun holds(channel: String): String = "/channel-api/$channel/holds"
+
+    fun reservationEvents(channel: String): String = "/channel-api/$channel/reservation-events"
+}
+
+/** 채널이 외부에서 정한 예약 상태 (모델 B). StayGate의 수용 상태와 따로 둔다 (ADR 0002). */
+enum class ExternalStatus { CONFIRMED, CANCELLED }
+
+/**
+ * 채널 → core (모델 B): 예약 이벤트 웹훅. `POST /channel-api/{ch}/reservation-events` (ADR 0012-2)
+ * - [eventId]: 같은 이벤트의 재전송을 가린다 (`inbound_events`의 (channel, eventId))
+ * - [externalVersion]: 예약마다 단조 증가. 저장된 버전 이하이면 STALE (순서 역전 방지, PLAN 5.3)
+ * - [reportedTotal]: 채널이 받은 금액. 중앙 가격과 다르면 가격 불일치로 검토한다 (PLAN 5.6)
+ * - 날짜는 ISO-8601 문자열 (checkIn·checkOut은 `yyyy-MM-dd`, [occurredAt]은 UTC Instant)
+ */
+data class ChannelReservationEvent(
+    val eventId: String,
+    val externalReservationId: String,
+    val externalVersion: Long,
+    val externalStatus: ExternalStatus,
+    val roomTypeId: String,
+    val checkIn: String,
+    val checkOut: String,
+    val quantity: Int,
+    val reportedTotal: Long,
+    val occurredAt: String,
+)
+
+/** 예약 이벤트 처리 결과. 재고 부족(PENDING_REVIEW)도 APPLIED다 (ADR 0012-8). */
+enum class InboundResult { APPLIED, STALE, DUPLICATE }
+
+/** 예약 이벤트 응답 (항상 200). 외부 상태만 기록하고 예약이 없으면 [reservationId]가 없다. */
+data class InboundEventResponse(
+    val result: InboundResult,
+    val reservationId: String? = null,
+    val status: String? = null,
+)

@@ -2,14 +2,11 @@ package com.yuhoyuho.staygate.core.outbox
 
 import com.mongodb.ErrorCategory
 import com.mongodb.MongoBulkWriteException
-import com.mongodb.MongoWriteException
 import com.mongodb.client.model.BulkWriteOptions
-import com.mongodb.client.model.FindOneAndUpdateOptions
 import com.mongodb.client.model.UpdateOneModel
 import com.mongodb.client.model.IndexModel
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
-import com.mongodb.client.model.ReturnDocument
 import com.mongodb.client.model.UpdateOptions
 import com.yuhoyuho.staygate.contracts.channel.ResourceType
 import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
@@ -40,6 +37,27 @@ import org.springframework.data.mongodb.core.mapping.Document as MongoDocument
  * - DLQ: 재시도 한도 초과·계약 오류. 새 버전이나 대사가 다시 연다 (ADR 0008-7)
  */
 enum class DeliveryStatus { PENDING, IN_FLIGHT, DONE, DLQ }
+
+/** 워커가 배치에서 얻은 작업 하나의 결과 (DeliveryStore.recordAll이 bulk 한 번으로 기록한다, ADR 0010-2). */
+sealed interface DeliveryOutcome {
+    val job: OutboxDelivery
+    val commandId: String?
+}
+
+/** 대상이 [confirmedVersion]까지 반영했음 (적용·재반환·STALE·이미 반영됨). [readAt]은 보낼 상태를 읽은 시각. */
+data class Confirmed(override val job: OutboxDelivery, val confirmedVersion: Long, override val commandId: String?, val readAt: Instant) : DeliveryOutcome
+
+/** 전송 실패. [dlq]면 DLQ, 아니면 [nextAttemptAt]에 다시 시도. */
+data class Failed(
+    override val job: OutboxDelivery,
+    override val commandId: String?,
+    val error: String,
+    val nextAttemptAt: Instant,
+    val dlq: Boolean,
+) : DeliveryOutcome
+
+/** 대사가 다시 열 키 하나 (DeliveryStore.reopenAll). [sentVersion]은 대상이 실제로 반영한 버전 (상태를 잃었으면 -1). */
+data class Reopen(val resourceKey: String, val coreVersion: Long, val sentVersion: Long)
 
 /** 대상 하나에 합칠 변경 하나 (디스패처 → DeliveryStore.enqueueAll). */
 data class DeliveryChange(
@@ -215,54 +233,80 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
         return mongoTemplate.find(Query(Criteria.where("leaseToken").`is`(token)), OutboxDelivery::class.java)
     }
 
+    /** 대상이 [confirmedVersion]까지 반영했음을 기록한다 ([recordAll] 한 건). 기록했으면 [job], lease를 잃었으면 null. */
+    fun complete(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, now: Instant, readAt: Instant = now): OutboxDelivery? =
+        job.takeIf { it.deliveryJobId in recordAll(listOf(Confirmed(job, confirmedVersion, commandId, readAt)), now) }
+
+    /** 실패 기록 ([recordAll] 한 건). lease를 잃었으면 false. */
+    fun fail(job: OutboxDelivery, commandId: String?, error: String, now: Instant, nextAttemptAt: Instant, dlq: Boolean): Boolean =
+        job.deliveryJobId in recordAll(listOf(Failed(job, commandId, error, nextAttemptAt, dlq)), now)
+
     /**
-     * 대상이 [confirmedVersion]까지 반영했음을 기록한다. lease를 쥔 워커만 할 수 있다 (`leaseToken` 조건).
-     * 보내는 동안 새 변경이 들어와 `targetVersion > sentVersion`이면 PENDING으로 바로 다시 열고, 아니면 DONE.
-     * 반환값은 갱신 **전** 문서(전파 지연 계산용 pendingSince). lease를 잃었으면 null이고 아무것도 바꾸지 않는다.
+     * 배치의 전달 결과를 순서 없는 bulk 한 번으로 기록한다 (ADR 0010-2). 반환값은 실제로 기록한 deliveryJobId.
+     * 각 갱신은 lease를 쥔 워커만 할 수 있다 (`_id + leaseToken` 조건, 예전 작업마다의 갱신과 같다). 조건이 맞지 않은 작업은 바뀌지 않는다.
+     * - [Confirmed]: `sentVersion = max(sentVersion, confirmedVersion)`. 보내는 동안 새 변경이 들어와 `targetVersion > sentVersion`이면
+     *   PENDING으로 바로 다시 열고 pendingSince를 [Confirmed.readAt](보낼 상태를 읽은 시각)으로 옮긴다(남은 변경은 그 뒤에 커밋됐으므로 보수적).
+     *   아니면 DONE. 예전 값을 그대로 두면 계속 바뀌는 리소스의 지연이 끝없이 커 보인다 (Phase 2 실험에서 확인)
+     * - [Failed]: [Failed.dlq]면 DLQ, 아니면 [Failed.nextAttemptAt]에 다시 시도하도록 PENDING. attempts + 1
      *
-     * 남은 목표가 있으면 pendingSince를 [readAt](보낼 상태를 읽은 시각)으로 옮긴다. 남은 변경은 그 뒤에 커밋됐으므로
-     * 실제보다 조금 이른(보수적) 기준이다. 예전 값을 그대로 두면 계속 바뀌는 리소스의 지연이 끝없이 커 보인다 (Phase 2 실험에서 확인).
+     * 모두 맞았으면(matchedCount == 결과 수) 추가 조회가 없다. 하나라도 빠지면 갱신 때 함께 남긴 `completedLeaseToken`으로
+     * 한 번 조회해 기록한 작업을 가린다 (lease를 잃은 작업은 다른 워커의 토큰을 갖고 있거나 그 워커가 기록했다).
      */
-    fun complete(job: OutboxDelivery, confirmedVersion: Long, commandId: String?, now: Instant, readAt: Instant = now): OutboxDelivery? {
+    fun recordAll(outcomes: List<DeliveryOutcome>, now: Instant): Set<String> {
+        if (outcomes.isEmpty()) return emptySet()
         val nowDate = Date.from(now)
-        val remaining = Document("\$gt", listOf("\$targetVersion", "\$sentVersion"))
-        val pipeline = listOf(
-            Document("\$set", Document("sentVersion", Document("\$max", listOf("\$sentVersion", confirmedVersion)))),
-            Document(
-                "\$set",
-                Document()
-                    .append("status", cond(remaining, DeliveryStatus.PENDING.name, DeliveryStatus.DONE.name))
-                    .append("nextAttemptAt", nowDate)
-                    .append("attempts", 0)
-                    .append("pendingSince", cond(remaining, Date.from(readAt), "\$\$REMOVE"))
-                    .append("lastCommandId", commandId)
-                    .append("updatedAt", nowDate),
-            ),
-            Document("\$unset", listOf("leaseToken", "leaseUntil", "lastError")),
-        )
-        val before = mongoTemplate.getCollection(OutboxDelivery.COLLECTION).findOneAndUpdate(
-            Document(mapOf("_id" to id(job.deliveryJobId), "leaseToken" to job.leaseToken)),
-            pipeline,
-            FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE),
-        ) ?: return null
-        return mongoTemplate.converter.read(OutboxDelivery::class.java, before)
+        val models = outcomes.map { outcome ->
+            val filter = Document(mapOf("_id" to id(outcome.job.deliveryJobId), "leaseToken" to outcome.job.leaseToken))
+            UpdateOneModel<Document>(filter, recordPipeline(outcome, nowDate))
+        }
+        val collection = mongoTemplate.getCollection(OutboxDelivery.COLLECTION)
+        val matched = collection.bulkWrite(models, BulkWriteOptions().ordered(false)).matchedCount
+        val ids = outcomes.map { it.job.deliveryJobId }
+        if (matched == outcomes.size) return ids.toSet()
+        val tokens = outcomes.mapNotNull { it.job.leaseToken }.distinct()
+        return collection.find(Document(mapOf("_id" to Document("\$in", ids.map(::id)), "completedLeaseToken" to Document("\$in", tokens))))
+            .projection(Document("_id", 1))
+            .map { it.get("_id").let { v -> if (v is ObjectId) v.toHexString() else v.toString() } }
+            .toSet()
     }
 
-    /** 실패 기록. [dlq]면 DLQ로, 아니면 [nextAttemptAt]에 다시 시도하도록 PENDING으로 둔다. lease를 잃었으면 false. */
-    fun fail(job: OutboxDelivery, commandId: String?, error: String, now: Instant, nextAttemptAt: Instant, dlq: Boolean): Boolean =
-        mongoTemplate.updateFirst(
-            Query(Criteria.where("_id").`is`(job.deliveryJobId).and("leaseToken").`is`(job.leaseToken)),
-            Update()
-                .set("status", if (dlq) DeliveryStatus.DLQ else DeliveryStatus.PENDING)
-                .inc("attempts", 1)
-                .set("nextAttemptAt", nextAttemptAt)
-                .set("lastError", error.take(500))
-                .set("lastCommandId", commandId)
-                .set("updatedAt", now)
-                .unset("leaseToken")
-                .unset("leaseUntil"),
-            OutboxDelivery::class.java,
-        ).matchedCount == 1L
+    private fun recordPipeline(outcome: DeliveryOutcome, nowDate: Date): List<Document> {
+        val common = Document()
+            .append("lastCommandId", outcome.commandId)
+            .append("completedLeaseToken", outcome.job.leaseToken)
+            .append("updatedAt", nowDate)
+        val unset = Document("\$unset", listOf("leaseToken", "leaseUntil"))
+        return when (outcome) {
+            is Confirmed -> {
+                val remaining = Document("\$gt", listOf("\$targetVersion", "\$sentVersion"))
+                listOf(
+                    Document("\$set", Document("sentVersion", Document("\$max", listOf("\$sentVersion", outcome.confirmedVersion)))),
+                    Document(
+                        "\$set",
+                        common
+                            .append("status", cond(remaining, DeliveryStatus.PENDING.name, DeliveryStatus.DONE.name))
+                            .append("nextAttemptAt", nowDate)
+                            .append("attempts", 0)
+                            .append("pendingSince", cond(remaining, Date.from(outcome.readAt), "\$\$REMOVE"))
+                            .append("lastError", "\$\$REMOVE"),
+                    ),
+                    unset,
+                )
+            }
+            is Failed -> listOf(
+                Document(
+                    "\$set",
+                    common
+                        .append("status", if (outcome.dlq) DeliveryStatus.DLQ.name else DeliveryStatus.PENDING.name)
+                        .append("attempts", Document("\$add", listOf(Document("\$ifNull", listOf("\$attempts", 0)), 1)))
+                        .append("nextAttemptAt", Date.from(outcome.nextAttemptAt))
+                        // 파이프라인에서 '$'로 시작하는 문자열은 필드 경로로 읽힌다 → 채널 응답 본문이 섞인 오류 문구는 $literal로 그대로 넣는다
+                        .append("lastError", Document("\$literal", outcome.error.take(500))),
+                ),
+                unset,
+            )
+        }
+    }
 
     /**
      * 대사가 찾은 불일치로 작업을 다시 연다 (구현 명세 7절). [sentVersion]은 대상이 실제로 반영한 버전으로 **낮출 수 있다**
@@ -281,31 +325,43 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
         sentVersion: Long,
         now: Instant,
         snapshotAt: Instant,
-    ): Boolean {
+    ): Boolean = reopenAll(destination, resourceType, listOf(Reopen(resourceKey, coreVersion, sentVersion)), now, snapshotAt) == 1
+
+    /**
+     * [reopen]을 대상 하나의 여러 키에 대해 순서 없는 bulk 한 번으로 한다 (ADR 0010-4). 다시 연 작업 수를 돌려준다.
+     * 조건과 결과 의미는 [reopen]과 같다: 필터가 IN_FLIGHT·스냅샷 뒤 갱신을 빼므로 그런 문서가 있으면 upsert가 새 문서를
+     * 넣으려다 unique 충돌이 난다 → 그 키는 건드리지 않은 것으로 센다. 순서가 없으므로 한 키의 충돌이 다른 키를 막지 않는다.
+     */
+    fun reopenAll(destination: String, resourceType: ResourceType, items: List<Reopen>, now: Instant, snapshotAt: Instant): Int {
+        if (items.isEmpty()) return 0
         val nowDate = Date.from(now)
-        val filter = Document(
-            mapOf(
-                "destination" to destination, "resourceType" to resourceType.name, "resourceKey" to resourceKey,
-                "status" to Document("\$ne", DeliveryStatus.IN_FLIGHT.name),
-                "updatedAt" to Document("\$lte", Date.from(snapshotAt)),
-            ),
-        )
+        val snapshotDate = Date.from(snapshotAt)
         val waiting = Document("\$eq", listOf("\$status", DeliveryStatus.PENDING.name))
-        val set = Document()
-            .append("targetVersion", Document("\$max", listOf("\$targetVersion", coreVersion)))
-            .append("sentVersion", sentVersion)
-            .append("status", DeliveryStatus.PENDING.name)
-            .append("attempts", cond(waiting, "\$attempts", 0))
-            .append("nextAttemptAt", cond(waiting, "\$nextAttemptAt", nowDate))
-            .append("pendingSince", Document("\$ifNull", listOf("\$pendingSince", nowDate)))
-            .append("updatedAt", nowDate)
+        val models = items.map { item ->
+            val filter = Document(
+                mapOf(
+                    "destination" to destination, "resourceType" to resourceType.name, "resourceKey" to item.resourceKey,
+                    "status" to Document("\$ne", DeliveryStatus.IN_FLIGHT.name),
+                    "updatedAt" to Document("\$lte", snapshotDate),
+                ),
+            )
+            val set = Document()
+                .append("targetVersion", Document("\$max", listOf("\$targetVersion", item.coreVersion)))
+                .append("sentVersion", item.sentVersion)
+                .append("status", DeliveryStatus.PENDING.name)
+                .append("attempts", cond(waiting, "\$attempts", 0))
+                .append("nextAttemptAt", cond(waiting, "\$nextAttemptAt", nowDate))
+                .append("pendingSince", Document("\$ifNull", listOf("\$pendingSince", nowDate)))
+                .append("updatedAt", nowDate)
+            UpdateOneModel<Document>(filter, listOf(Document("\$set", set)), UpdateOptions().upsert(true))
+        }
         return try {
-            mongoTemplate.getCollection(OutboxDelivery.COLLECTION).updateOne(filter, listOf(Document("\$set", set)), UpdateOptions().upsert(true))
-            true
-        } catch (e: MongoWriteException) {
-            // 필터가 IN_FLIGHT·스냅샷 뒤 갱신을 빼므로 그런 문서가 있으면 upsert가 새 문서를 넣으려다 unique 충돌이 난다 → 건드리지 않음
-            if (e.error.category != ErrorCategory.DUPLICATE_KEY) throw e
-            false
+            mongoTemplate.getCollection(OutboxDelivery.COLLECTION).bulkWrite(models, BulkWriteOptions().ordered(false))
+            items.size
+        } catch (e: MongoBulkWriteException) {
+            // 쓰기 확인 오류(writeConcernError)는 반영 여부를 모른다 → 다시 연 것으로 세지 않고 던진다 (코드 리뷰)
+            if (e.writeConcernError != null || e.writeErrors.any { ErrorCategory.fromErrorCode(it.code) != ErrorCategory.DUPLICATE_KEY }) throw e
+            items.size - e.writeErrors.size
         }
     }
 

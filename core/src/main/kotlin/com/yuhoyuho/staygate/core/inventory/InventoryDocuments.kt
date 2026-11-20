@@ -28,8 +28,11 @@ data class InventoryDay(
     }
 }
 
-/** 재고가 바뀌는 전이. 객실 배정·체크인처럼 수량이 바뀌지 않는 전이는 원장을 남기지 않는다 (PLAN 7절). */
-enum class LedgerTransition { HOLD, CONFIRM, EXPIRE, CANCEL }
+/**
+ * 재고가 바뀌는 전이. 객실 배정·체크인처럼 수량이 바뀌지 않는 전이는 원장을 남기지 않는다 (PLAN 7절).
+ * SECURE: 모델 B 외부 확정 예약의 재고 확보 (held 0, confirmed +1, ADR 0012-5).
+ */
+enum class LedgerTransition { HOLD, CONFIRM, EXPIRE, CANCEL, SECURE }
 
 /** 재고 변경 이력. 재고 변경과 같은 트랜잭션에서 기록한다 (이력 재생 검사용, PLAN 7절). */
 @Document(InventoryLedgerEntry.COLLECTION)

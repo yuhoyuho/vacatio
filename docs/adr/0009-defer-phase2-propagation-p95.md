@@ -1,6 +1,6 @@
 # 0009. Phase 2의 "정상 시 전파 p95 < 2초" 미달을 기록하고 머지하며, 개선은 Phase 3 첫 작업으로 한다
 
-- 상태: 채택
+- 상태: 채택 (결정 4는 ADR 0011로 대체)
 - 날짜: 2026-11-13
 - 관련: PLAN.md 6절 Phase 2·Phase 3, ADR 0003·0008, `docs/experiments/02-channel-model-a.md`
 

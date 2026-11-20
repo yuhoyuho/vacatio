@@ -44,6 +44,11 @@ class ChannelSimulator(val context: ConfigurableApplicationContext) : AutoClosea
         return http.send(request, HttpResponse.BodyHandlers.ofString())
     }
 
+    /** 시뮬레이터가 채널 역할로 부를 core 주소 (core가 랜덤 포트로 뜨는 모델 B 테스트). */
+    fun pointTo(corePort: Int) {
+        check(send("PUT", "/admin/core", """{"baseUrl":"http://localhost:$corePort"}""").statusCode() == 200) { "core 주소 설정 실패" }
+    }
+
     override fun close() = context.close()
 }
 
@@ -56,6 +61,9 @@ class ChannelSimulatorTestConfig {
         SpringApplicationBuilder(ChannelSimulatorApplication::class.java).run(
             "--spring.config.name=${ChannelSimulatorApplication.CONFIG_NAME}",
             "--server.port=0",
+            // 모델 B 채널 (ADR 0012-1). 모델 A 전달 테스트에는 영향이 없다 (book-b·REJECTING 처리만 바뀐다)
+            "--channelsim.model-b=airbnb,booking",
+            "--channelsim.webhook-retry-backoff=20ms",
             // core 테스트 클래스패스에 있는 Mongo·Redis 자동 설정이 시뮬레이터에 끼어들지 않게 한다 (시뮬레이터는 메모리만 쓴다)
             "--spring.autoconfigure.exclude=" + EXCLUDED_AUTO_CONFIGURATIONS.joinToString(","),
         ),

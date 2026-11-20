@@ -67,6 +67,54 @@ class DeliveryMetricsTest(
     }
 
     @Test
+    fun `전파 지연 히스토그램에 판정 기준 2초 경계가 있어 2초 미만 비율을 정확히 센다`() {
+        // 기본 버킷 경계는 1.79초·2.15초라 p95가 그 사이면 2초 기준 통과 여부를 알 수 없다 (Phase 3 U0 재판정)
+        fx.room("rt-1", checkIn, days = 1, total = 5)
+        fun underTwoSeconds() = meterRegistry.find("staygate.delivery.propagation").tag("destination", "naver").timer()
+            ?.takeSnapshot()?.histogramCounts()?.singleOrNull { it.bucket(TimeUnit.SECONDS) == 2.0 }?.count() ?: 0.0
+        val before = underTwoSeconds()
+
+        holdOne()
+        dispatcher.runOnce()
+        clock.advance(Duration.ofMillis(1900))
+        worker.runOnce("naver")
+
+        assertThat(underTwoSeconds() - before).isEqualTo(1.0)
+    }
+
+    @Test
+    fun `전파 지연을 디스패치·작업 대기·전송·기록·배치 단계로 나눠 남긴다`() {
+        fx.room("rt-1", checkIn, days = 1, total = 5)
+        fun timer(name: String, vararg tags: String) = meterRegistry.find(name).tags(*tags).timer()
+        fun count(name: String, vararg tags: String) = timer(name, *tags)?.count() ?: 0L
+        val lag = count("staygate.outbox.dispatch.lag")
+        val claimDelay = count("staygate.delivery.claim.delay", "destination", "naver")
+        val send = count("staygate.delivery.send", "destination", "naver")
+        val store = count("staygate.delivery.store", "destination", "naver", "op", "record")
+        val batch = count("staygate.delivery.batch", "destination", "naver")
+        val round = count("staygate.outbox.dispatch.round")
+        val roundSize = meterRegistry.find("staygate.outbox.dispatch.events").summary()?.totalAmount() ?: 0.0
+
+        holdOne()
+        clock.advance(Duration.ofMillis(300)) // 이벤트 발생 0.3초 뒤 디스패치
+        dispatcher.runOnce()
+        clock.advance(Duration.ofMillis(500)) // 그 0.5초 뒤 워커가 가져감
+        worker.runOnce("naver")
+
+        assertThat(count("staygate.outbox.dispatch.lag") - lag).isEqualTo(2) // 예약 1 + 재고 1
+        assertThat(timer("staygate.outbox.dispatch.lag")!!.max(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(300.0)
+        // 디스패처 1회 실행 시간과 1회에 처리한 이벤트 수 (단계 안의 병목을 나누기 위함)
+        assertThat(count("staygate.outbox.dispatch.round") - round).isEqualTo(1)
+        assertThat(meterRegistry.find("staygate.outbox.dispatch.events").summary()!!.totalAmount() - roundSize).isEqualTo(2.0)
+        // naver 작업은 재고 1건(API 예약은 채널 대상이 없다). 대기 = 변경 발생부터 가져갈 때까지
+        assertThat(count("staygate.delivery.claim.delay", "destination", "naver") - claimDelay).isEqualTo(1)
+        assertThat(timer("staygate.delivery.claim.delay", "destination", "naver")!!.max(TimeUnit.MILLISECONDS)).isGreaterThanOrEqualTo(800.0)
+        assertThat(count("staygate.delivery.send", "destination", "naver") - send).isEqualTo(1)
+        assertThat(count("staygate.delivery.store", "destination", "naver", "op", "record") - store).isEqualTo(1) // 배치 결과 기록 1번 (ADR 0010-2)
+        assertThat(count("staygate.delivery.batch", "destination", "naver") - batch).isEqualTo(1)
+    }
+
+    @Test
     fun `실패와 DLQ도 결과 태그로 센다`() {
         fx.room("rt-1", checkIn, days = 1, total = 5)
         val failed = counter("staygate.delivery.attempts", "destination", "naver", "outcome", "failed")

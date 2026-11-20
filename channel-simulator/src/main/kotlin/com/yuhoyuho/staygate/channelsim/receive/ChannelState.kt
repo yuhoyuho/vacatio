@@ -42,6 +42,11 @@ class ChannelState(val name: String, private val commandCapacity: Int = 100_000)
     private val stale = AtomicLong()
     private val duplicateApplies = AtomicLong()
 
+    // 리소스마다 마지막으로 적용한 commandId (채널 자체 판매가 그 응답을 잊게 하려고 둔다)
+    private val lastApplied = ConcurrentHashMap<String, String>()
+
+    /** [sellLocally]와 같은 잠금: "모든 날짜 1 이상" 확인과 감소 사이에 core 명령이 끼어들어 음수 노출값이 생기지 않게 한다. */
+    @Synchronized
     fun applyInventory(roomTypeId: String, date: String, command: InventoryCommand): ApplyResponse {
         val key = inventoryKey(roomTypeId, date)
         return apply(inventory, key, "INVENTORY:$key", command.commandId, command.version, { it.appliedVersion }) {
@@ -55,6 +60,30 @@ class ChannelState(val name: String, private val commandCapacity: Int = 100_000)
         }
 
     fun inventory(roomTypeId: String, date: String): InventoryEntry? = inventory[inventoryKey(roomTypeId, date)]
+
+    /**
+     * 모델 B 판매 (구현 명세 6절): 모든 숙박일의 노출값이 1 이상이면 한꺼번에 1씩 줄이고 true. 하나라도 없거나 0이면 아무것도 바꾸지 않는다.
+     *
+     * 채널 자체 판매로 바뀐 값은 어떤 core 버전과도 맞지 않는다 → 반영 버전을 "모름(-1)"으로 둔다 (ADR 0012-14).
+     * - 그대로 두면 같은 버전·다른 값이 되어 대사가 corrupt로만 세고 고치지 않는다 (ADR 0008-9). 판매가 core 재고를 바꾸지 않는 경우
+     *   (PENDING_REVIEW, 취소가 먼저 도착, 판매 직후 취소)에는 core가 새 버전을 보낼 일도 없어 불일치가 영구히 남는다
+     * - -1이면 대사가 뒤처짐으로 보고 다시 열어 워커가 최신 값을 보낸다. 시뮬레이터 재시작으로 상태를 잃은 경우와 같은 복구 경로다
+     * - 그 버전의 적용 기록과 저장된 응답도 지운다: core는 같은 버전을 같은 commandId로 다시 보내므로(CommandIds), 응답이 남아 있으면
+     *   replayed로 돌려줄 뿐 값을 바꾸지 않는다 (코드 리뷰). 다시 받는 것은 상태를 잃은 뒤의 재수신이지 같은 명령의 중복 적용이 아니다
+     */
+    @Synchronized
+    fun sellLocally(roomTypeId: String, dates: List<String>): Boolean {
+        val keys = dates.map { inventoryKey(roomTypeId, it) }
+        if (keys.any { (inventory[it]?.available ?: 0) < 1 }) return false
+        keys.forEach { key ->
+            inventory.computeIfPresent(key) { _, entry ->
+                appliedVersions.remove("INVENTORY:$key@${entry.appliedVersion}")
+                lastApplied.remove("INVENTORY:$key")?.let(results::remove)
+                entry.copy(available = entry.available - 1, appliedVersion = UNKNOWN_VERSION)
+            }
+        }
+        return true
+    }
 
     fun inventory(): List<InventoryEntry> = inventory.values.sortedWith(compareBy({ it.roomTypeId }, { it.date }))
 
@@ -92,6 +121,7 @@ class ChannelState(val name: String, private val commandCapacity: Int = 100_000)
                     if (!appliedVersions.add("$auditKey@$version")) duplicateApplies.incrementAndGet()
                     response = ApplyResponse(ApplyResult.APPLIED, version)
                     results[commandId] = response
+                    lastApplied[auditKey] = commandId
                     applied.incrementAndGet()
                     build()
                 }
@@ -101,6 +131,10 @@ class ChannelState(val name: String, private val commandCapacity: Int = 100_000)
     }
 
     private fun inventoryKey(roomTypeId: String, date: String) = "$roomTypeId:$date"
+
+    private companion object {
+        const val UNKNOWN_VERSION = -1L
+    }
 }
 
 /** 채널 8개의 수신 상태. `/admin/reset`은 시뮬레이터 재시작과 같은 효과다 (ADR 0008-4). */

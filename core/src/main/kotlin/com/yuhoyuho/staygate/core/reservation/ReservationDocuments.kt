@@ -3,6 +3,7 @@ package com.yuhoyuho.staygate.core.reservation
 import com.mongodb.client.model.IndexModel
 import com.mongodb.client.model.IndexOptions
 import com.mongodb.client.model.Indexes
+import com.yuhoyuho.staygate.contracts.channel.ChannelModel
 import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
 import com.yuhoyuho.staygate.core.quote.NightlyPrice
 import org.springframework.context.annotation.Bean
@@ -14,7 +15,8 @@ import org.springframework.stereotype.Component
 import java.time.Instant
 
 /**
- * 예약 상태 (PLAN 5.2). Phase 1은 HOLD·CONFIRMED·EXPIRED·CANCELLED만 만든다.
+ * 예약 상태 (PLAN 5.2). Phase 1은 HOLD·CONFIRMED·EXPIRED·CANCELLED, Phase 3 모델 B는 PENDING_REVIEW·REJECTING·REJECTED를 만든다.
+ * RECEIVED는 트랜잭션 안의 중간 단계라 저장하지 않는다 (ADR 0012-4).
  * 불변식: [holdsInventory]인 상태만 재고(held·confirmed)에 반영된다.
  * CHECKED_OUT도 재고에 남는다 — 체크아웃은 재고를 돌려주지 않는다(지난 숙박일도 판매된 날, ADR 0007-9).
  */
@@ -43,6 +45,7 @@ data class PriceSnapshot(val nightlyPrices: List<NightlyPrice>, val total: Long,
  * 예약. 필드명은 독립 검사기와의 스키마 계약이다 (구현 명세 3절).
  * - API 예약: clientId + creationKey(= Idempotency-Key)가 영구 생성 키, creationRequestHash로 내용 비교
  * - 채널 예약(Phase 2~): channel + externalReservationId가 영구 생성 키
+ * - 모델 B 예약(Phase 3): quoteId 없음, priceSnapshot은 수신 시점 중앙 가격, reportedTotal은 채널이 받은 금액
  * - 모든 상태 전이는 현재 상태를 조건으로 한 조건부 갱신이고 성공할 때마다 version += 1
  */
 @Document(Reservation.COLLECTION)
@@ -63,6 +66,11 @@ data class Reservation(
     val priceSnapshot: PriceSnapshot,
     val status: ReservationStatus,
     val expiresAt: Instant? = null,
+    // 모델 B (ADR 0012): 채널 선확정 예약에만 채운다. 모델 A·API 예약은 null/false
+    val channelModel: ChannelModel? = null,
+    val reportedTotal: Long? = null,
+    val priceMismatch: Boolean = false,
+    val externalConfirmedAt: Instant? = null,
     val version: Long,
     val createdAt: Instant,
     val updatedAt: Instant,

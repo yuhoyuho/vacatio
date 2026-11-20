@@ -8,31 +8,59 @@
 #                → 중앙 승인 모델(A)에서 초과 확정 0, 종료 후 2분 내 채널 불일치 0, 트래픽 중 불일치 비율 기록
 #   isolation    naver만 100% 타임아웃 → 다른 채널 전파 p95 < 2초 (한 채널 장애가 다른 채널에 영향 없음)
 #   kill-worker  트래픽 중 core 프로세스를 강제 종료(kill -9)했다가 재시작 → 유실 0(수렴)·중복 적용 0
+#   modelb       airbnb·booking을 모델 B(채널 선확정)로 띄우고 웹훅 지연 3초·중복·순서 역전·응답 유실을 주입 (Phase 3, ADR 0012)
+#                → 모든 외부 판매가 core에 도착(외부 상태 수 = 판매 수), 외부 확정인데 예약이 없는 미탐지 0, 웹훅 최종 실패 0,
+#                  검사기 위반 0(중앙 재고 초과 0·PENDING_REVIEW 원장 0·외부 상태 일관성), 수렴. 탐지(PENDING_REVIEW) 수·탐지 지연 p95는 기록
+#                MODEL_B_CHANNELS(기본 airbnb,booking) MODEL_B_RATIO(기본 0.3) MODELB_FAULTS(웹훅 장애 JSON)
 #
 # 전제: Mongo(rs0)·Redis가 떠 있다 (docker compose -f infra/docker-compose.yml up -d mongo redis [prometheus])
-# 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT
+# 사용법: scripts/experiment-phase2.sh <mode>     환경변수: VUS DURATION CORE_PORT SIM_PORT ROOM_TYPES DAYS TOTAL CONVERGE_LIMIT PROFILE SKIP_BUILD
+#   PROFILE=default  객실 타입 5 × 30일 × 재고 10 (Phase 2 기준, 매진이 빨리 온다)
+#   PROFILE=wide     객실 타입 20 × 60일 × 재고 20, 확정 후 취소 40% (매진 비율을 낮춘 프로파일, ADR 0009)
+#   CORE_ARGS="--staygate.outbox.dispatch-batch-size=300 ..."  core에 넘길 설정 (설정 비교 실험용)
+#   CPU_LIMITS=1  단일 PC에서 구성 요소별 CPU 몫을 고정한다 (논리 코어 12개 기준 Mongo 5 · core 3 · 시뮬레이터 2 · k6 1 · OS 1)
+#                 MONGO_CPUS·K6_CPUS = Docker 사용량 상한, CORE_AFFINITY·SIM_AFFINITY = Windows 코어 마스크 (16진수)
+#                 Docker 쪽은 사용량 할당이라 고정 코어와 겹칠 수 있다 (총량 경쟁만 막는다)
 # 주의: 실험 DB의 문서를 모두 지운다 (EXPERIMENT_RESET=0이면 지우지 않음). 로컬 8080은 다른 앱이 쓸 수 있어 core 기본 포트는 18080.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mode="${1:-faults}"
-case "$mode" in normal|faults|isolation|kill-worker) ;; *) echo "알 수 없는 모드: $mode" >&2; exit 2 ;; esac
+case "$mode" in normal|faults|isolation|kill-worker|modelb) ;; *) echo "알 수 없는 모드: $mode" >&2; exit 2 ;; esac
+# 모델 B 채널은 modelb 모드에서만 둔다. 다른 모드는 Phase 2와 같다 (전부 모델 A)
+if [ "$mode" = modelb ]; then model_b="${MODEL_B_CHANNELS:-airbnb,booking}"; else model_b=""; fi
 
 vus="${VUS:-50}"
 duration="${DURATION:-10m}"
 core_port="${CORE_PORT:-18080}"
 sim_port="${SIM_PORT:-8081}"
-room_count="${ROOM_TYPES:-5}"
-days="${DAYS:-30}"
-total="${TOTAL:-10}"
+profile="${PROFILE:-default}"
+case "$profile" in
+    default) d_rooms=5; d_days=30; d_total=10; d_cancel=0.2 ;;
+    wide) d_rooms=20; d_days=60; d_total=20; d_cancel=0.4 ;;
+    *) echo "알 수 없는 프로파일: $profile" >&2; exit 2 ;;
+esac
+room_count="${ROOM_TYPES:-$d_rooms}"
+days="${DAYS:-$d_days}"
+total="${TOTAL:-$d_total}"
+cancel_ratio="${CANCEL_RATIO:-$d_cancel}"
 start_date="${START_DATE:-2027-01-04}"
 converge_limit="${CONVERGE_LIMIT:-120}"
 k6_image="${K6_IMAGE:-grafana/k6:0.54.0}"
+if [ "${CPU_LIMITS:-0}" = "1" ]; then
+    mongo_cpus="${MONGO_CPUS:-5}"; k6_cpus="${K6_CPUS:-1}"
+    core_mask="${CORE_AFFINITY:-0x380}"; sim_mask="${SIM_AFFINITY:-0xC00}" # core = 논리 코어 7~9, 시뮬레이터 = 10~11
+else
+    mongo_cpus=""; k6_cpus=""; core_mask=""; sim_mask=""
+fi
 
 run="$(date +%Y%m%d-%H%M%S)"
 out="$root/build/experiments/phase2/$mode-$run"
 mkdir -p "$out"
 core="http://localhost:$core_port"
+# 운영자 API 토큰 (ADR 0012-10). core는 STAYGATE_ADMIN_TOKEN을 읽는다 → 같은 값으로 띄우고 같은 값으로 부른다
+admin_token="${STAYGATE_ADMIN_TOKEN:-dev-only-admin-token}"
+export STAYGATE_ADMIN_TOKEN="$admin_token"
 sim="http://localhost:$sim_port"
 compose="docker compose -f $root/infra/docker-compose.yml"
 checker="$root/checker/build/install/checker/bin/checker"
@@ -47,8 +75,22 @@ pids_file="$out/pids"
 : > "$pids_file"
 cleanup() {
     while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$pids_file"
+    # Mongo CPU 상한은 실험 동안만 건다
+    # docker update는 상한을 0(없음)으로 되돌리지 못한다 → Docker VM 코어 수 전체(= 사실상 상한 없음)로 돌린다
+    [ -z "$mongo_cpus" ] || docker update --cpus "$(docker info --format "{{.NCPU}}")" "$($compose ps -q mongo)" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
+
+# 마스크의 1인 비트 수 = JVM이 볼 프로세서 수
+mask_cores() { local m=$(( $1 )) n=0; while [ $m -gt 0 ]; do n=$(( n + (m & 1) )); m=$(( m >> 1 )); done; echo $n; }
+jvm_cpu_opts() { [ -z "$1" ] || echo "-XX:ActiveProcessorCount=$(mask_cores "$1")"; }
+# Git Bash에서 띄운 프로세스($1 = MSYS pid)를 Windows 코어 마스크($2)에 고정한다
+pin() {
+    [ -n "$2" ] || return 0
+    local winpid
+    winpid="$(cat "/proc/$1/winpid" 2>/dev/null)" || fail "Windows pid를 찾지 못했습니다 (pid $1)"
+    powershell -NoProfile -Command "(Get-Process -Id $winpid).ProcessorAffinity = $2" || fail "CPU 고정 실패 (pid $winpid, 마스크 $2)"
+}
 
 wait_up() {
     for _ in $(seq 1 120); do
@@ -59,18 +101,21 @@ wait_up() {
 }
 
 start_core() {
-    java -jar "$core_jar" --server.port="$core_port" \
+    java $(jvm_cpu_opts "$core_mask") -jar "$core_jar" --server.port="$core_port" \
         --staygate.channels.base-url="$sim" \
-        --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" \
+        --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" ${model_b:+--staygate.channels.model-b=$model_b} ${CORE_ARGS:-} \
         >> "$out/core.log" 2>&1 &
     echo $! > "$out/core.pid"
     echo $! >> "$pids_file"
+    pin $! "$core_mask"
     wait_up "$core/actuator/health/readiness" core
 }
 
 start_sim() {
-    java -jar "$sim_jar" --server.port="$sim_port" --channelsim.core.base-url="$core" >> "$out/sim.log" 2>&1 &
+    java $(jvm_cpu_opts "$sim_mask") -jar "$sim_jar" --server.port="$sim_port" --channelsim.core.base-url="$core" \
+        ${model_b:+--channelsim.model-b=$model_b} >> "$out/sim.log" 2>&1 &
     echo $! >> "$pids_file"
+    pin $! "$sim_mask"
     wait_up "$sim/actuator/health/readiness" channel-simulator
 }
 
@@ -86,22 +131,27 @@ run_checker() {
     return $code
 }
 
-# 전파 지연 히스토그램 버킷 (core /actuator/prometheus)
-scrape_buckets() { curl -fs "$core/actuator/prometheus" | grep '^staygate_delivery_propagation_seconds_bucket' || true; }
+# 지연 히스토그램 버킷 (core /actuator/prometheus): 전파 지연과 단계별 지연 (Phase 3 U0)
+scrape_buckets() { curl -fs "$core/actuator/prometheus" | grep -E '^staygate_[a-z_]+_seconds_bucket' || true; }
 
-# 두 스크레이프의 차이로 채널별·전체 p95 (초, 버킷 상한). 결과: "all=0.25(n=..) naver=0.3(n=..) ..."
+# 두 스크레이프의 차이로 대상별·전체 p95 (초, 버킷 상한). $3 = 지표 이름(기본 전파 지연)
+# 결과: "all=0.25(n=..) naver=0.3(n=..) ..." (op 태그가 있으면 "naver/complete=..", 대상 태그가 없으면 all만)
 p95_from() {
-    awk '
+    awk -v metric="${3:-staygate_delivery_propagation}" '
         function parse(line,   d, le) {
-            match(line, /destination="[^"]*"/); d = substr(line, RSTART + 13, RLENGTH - 14)
+            d = "all"
+            if (match(line, /destination="[^"]*"/)) d = substr(line, RSTART + 13, RLENGTH - 14)
+            if (match(line, /op="[^"]*"/)) d = d "/" substr(line, RSTART + 4, RLENGTH - 5)
+            if (match(line, /step="[^"]*"/)) d = d "/" substr(line, RSTART + 6, RLENGTH - 7)
             match(line, /le="[^"]*"/); le = substr(line, RSTART + 4, RLENGTH - 5)
             return d SUBSEP le SUBSEP $NF
         }
+        index($0, metric "_seconds_bucket{") != 1 { next }
         FNR == NR { split(parse($0), p, SUBSEP); before[p[1], p[2]] = p[3]; next }
         {
             split(parse($0), p, SUBSEP); d = p[1]; le = p[2]
             delta = p[3] - before[d, le]
-            cnt[d, le] += delta; cnt["all", le] += delta
+            cnt[d, le] += delta; if (d != "all") cnt["all", le] += delta
             dests[d] = 1; dests["all"] = 1; les[le] = 1
         }
         END {
@@ -116,10 +166,11 @@ p95_from() {
         }' "$1" "$2"
 }
 
-log "모드=$mode VUS=$vus 기간=$duration core=$core sim=$sim 결과=$out"
+log "모드=$mode 프로파일=$profile VUS=$vus 기간=$duration core=$core sim=$sim 결과=$out"
 
 [ -z "${CI:-}" ] && . "$root/scripts/env.sh" >/dev/null
-"$root/gradlew" -p "$root" -q :core:bootJar :channel-simulator:bootJar :checker:installDist
+# SKIP_BUILD=1: 미리 빌드한 jar를 쓴다 (연속 실행 시 Gradle·Kotlin 데몬이 메모리를 잡지 않게)
+[ "${SKIP_BUILD:-0}" = "1" ] || "$root/gradlew" -p "$root" -q :core:bootJar :channel-simulator:bootJar :checker:installDist
 core_jar="$(ls "$root"/core/build/libs/*.jar | grep -v plain)"
 sim_jar="$(ls "$root"/channel-simulator/build/libs/*.jar | grep -v plain)"
 
@@ -142,11 +193,15 @@ mongo_eval "
   }
   db.inventory_days.insertMany(days); db.rate_versions.insertMany(rates);" > /dev/null
 
+if [ -n "$mongo_cpus" ]; then
+    docker update --cpus "$mongo_cpus" "$($compose ps -q mongo)" > /dev/null
+    log "CPU 상한: Mongo ${mongo_cpus}코어 · k6 ${k6_cpus}코어 · core 마스크 $core_mask · 시뮬레이터 마스크 $sim_mask"
+fi
 start_sim
 start_core
 
 log "초기 재고 노출: 대사 1회 실행 후 수렴 대기"
-curl -fs -X POST "$core/admin/reconciliation-runs" > /dev/null
+curl -fs -X POST -H "X-Admin-Token: $admin_token" "$core/admin/reconciliation-runs" > /dev/null
 initial_ok=0
 for _ in $(seq 1 60); do
     if run_checker "$out/checker-initial.txt"; then initial_ok=1; break; fi
@@ -163,18 +218,29 @@ case "$mode" in
     isolation)
         curl -fs -X PUT "$sim/admin/faults/naver" -H 'Content-Type: application/json' -d '{"timeoutRate":1.0,"timeoutDelayMs":3000}' > /dev/null
         log "장애 주입: naver 100% 타임아웃" ;;
+    modelb)
+        # 웹훅 지연 = 노출 재고가 늦게 갱신되는 효과 → 채널이 이미 팔린 재고를 판다 (모델 B 초과 판매 재현)
+        mb_default='{"webhookDelayMs":3000,"webhookDuplicateRate":0.1,"webhookReorderRate":0.1,"webhookLossRate":0.05}'
+        mb_faults="${MODELB_FAULTS:-$mb_default}"
+        for ch in ${model_b//,/ }; do
+            curl -fs -X PUT "$sim/admin/faults/$ch" -H 'Content-Type: application/json' -d "$mb_faults" > /dev/null
+        done
+        log "모델 B 채널 $model_b, 웹훅 장애: $mb_faults" ;;
 esac
 
 log "k6 시작 ($k6_image)"
-MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
+MSYS_NO_PATHCONV=1 docker run --rm ${k6_cpus:+--cpus "$k6_cpus"} --add-host=host.docker.internal:host-gateway \
     -v "$(hostpath "$root/scripts/k6"):/scripts:ro" -v "$(hostpath "$out"):/out" \
     -e SIM_URL="http://host.docker.internal:$sim_port" -e CORE_URL="http://host.docker.internal:$core_port" \
-    -e ROOM_TYPES="$rooms" -e START_DATE="$start_date" -e DAYS="$days" -e VUS="$vus" -e DURATION="$duration" \
+    -e ROOM_TYPES="$rooms" -e START_DATE="$start_date" -e DAYS="$days" -e VUS="$vus" -e DURATION="$duration" -e CANCEL_RATIO="$cancel_ratio" \
+    -e MODEL_B_CHANNELS="$model_b" -e MODEL_B_RATIO="${MODEL_B_RATIO:-0.3}" \
     "$k6_image" run --quiet /scripts/phase2.js > "$out/k6.log" 2>&1 &
 k6_pid=$!
 echo $k6_pid >> "$pids_file"
 
-# 트래픽 중 5초마다 수렴 표본 (기록용 지표: 정상 트래픽 중 불일치 비율)
+# 트래픽 중 수렴 표본 (기록용 지표: 정상 트래픽 중 불일치 비율). 표본마다 검사기 JVM을 새로 띄워 CPU를 쓰므로
+# 판정이 지연 시간인 normal은 30초, 나머지는 5초 간격 (SAMPLE_INTERVAL로 바꿀 수 있음)
+sample_interval="${SAMPLE_INTERVAL:-$([ "$mode" = normal ] && echo 30 || echo 5)}"
 samples="$out/samples.tsv"
 printf 'time\texit\tconvergence_violations\tover_confirm_violations\n' > "$samples"
 killed=0
@@ -193,11 +259,18 @@ while kill -0 "$k6_pid" 2>/dev/null; do
     conv=$(grep -c 'VIOLATION \[channel-convergence\]' "$out/sample.txt" || true)
     over=$(grep -c 'VIOLATION \[over-confirm\]' "$out/sample.txt" || true)
     printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$code" "$conv" "$over" >> "$samples"
-    sleep 5
+    for _ in $(seq 1 "$sample_interval"); do kill -0 "$k6_pid" 2>/dev/null || break; sleep 1; done
 done
 k6_code=0
 wait "$k6_pid" || k6_code=$?
 log "k6 종료 코드 $k6_code ($(grep 'k6 summary' "$out/k6.log" | tail -1))"
+
+# 모델 B: 채널이 아직 보내지 않은 웹훅(지연·재시도 중)이 다 나갈 때까지 기다린다. 그 전에는 판매 수와 core 기록을 비교할 수 없다
+mb_outstanding() { curl -fs "$sim/admin/model-b/stats" | grep -o '"outstanding":[0-9]*' | cut -d: -f2 | awk '{s += $1} END {print s + 0}'; }
+if [ -n "$model_b" ]; then
+    for _ in $(seq 1 120); do [ "$(mb_outstanding)" = "0" ] && break; sleep 1; done
+    log "모델 B 웹훅 대기 남음: $(mb_outstanding)"
+fi
 
 curl -fs -X DELETE "$sim/admin/faults" > /dev/null
 log "장애 해제 → 수렴 대기 (상한 ${converge_limit}초, 10초 간격 검사)"
@@ -215,15 +288,52 @@ final_code=0
 run_checker "$out/checker-final.txt" || final_code=$?
 scrape_buckets > "$out/buckets-after.txt"
 p95="$(p95_from "$out/buckets-before.txt" "$out/buckets-after.txt")"
+# 단계별 p95 (Phase 3 U0): 디스패치 지연 / 작업 대기(디스패치 포함) / 전송 / 완료·실패 기록 / 배치 1회 (전 채널 합산)
+stage_p95() { p95_from "$out/buckets-before.txt" "$out/buckets-after.txt" "$1" | tr ' ' '\n' | grep -E '^all=' | tr -d '\n' || true; }
+stages="dispatchLag:$(stage_p95 staygate_outbox_dispatch_lag) dispatchRound:$(stage_p95 staygate_outbox_dispatch_round) claimDelay:$(stage_p95 staygate_delivery_claim_delay) claim:$(stage_p95 staygate_delivery_claim) read:$(stage_p95 staygate_delivery_read) send:$(stage_p95 staygate_delivery_send) store:$(stage_p95 staygate_delivery_store) batch:$(stage_p95 staygate_delivery_batch) expiryLag:$(stage_p95 staygate_hold_expiry_lag)"
+# 디스패처 1회 안의 단계별 p95와 1회 평균 이벤트 수
+dispatch_steps="$(p95_from "$out/buckets-before.txt" "$out/buckets-after.txt" staygate_outbox_dispatch_step | tr ' ' '\n' | grep -E '^all/' | tr '\n' ' ')"
+dispatch_avg_events="$(curl -fs "$core/actuator/prometheus" | awk '/^staygate_outbox_dispatch_events_(count|sum)/ { if ($0 ~ /_count/) c = $NF; else s = $NF } END { if (c > 0) printf "%.1f", s / c; else print "n/a" }')"
 stats="$(curl -fs "$sim/admin/stats")"
 echo "$stats" > "$out/sim-stats.json"
 dup_applies=$(echo "$stats" | grep -o '"duplicateApplies":[0-9]*' | awk -F: '{s += $2} END {print s + 0}')
 anomalies=$(grep -o '"bookingAnomalies": *[0-9]*' "$out/k6-summary.json" 2>/dev/null | grep -o '[0-9]*$' || echo "?")
+
+# 모델 B 판정 재료 (ADR 0012): 시뮬레이터가 센 외부 판매 vs core 기록. 탐지 = 확보 실패로 PENDING_REVIEW를 새로 만든 수(누적)
+mb_sold=0; mb_failed=0; mb_reordered=0; mb_states=0; mb_undetected=0; mb_confirmed=0; mb_pending=0; mb_cancelled=0; mb_price=0; mb_conflicts=0
+mb_detection="n/a"
+if [ -n "$model_b" ]; then
+    mb_stats="$(curl -fs "$sim/admin/model-b/stats")"
+    echo "$mb_stats" > "$out/sim-model-b-stats.json"
+    mb_field() { for ch in ${model_b//,/ }; do echo "$mb_stats" | grep -o "\"$ch\":{[^}]*" | grep -o "\"$1\":[0-9]*" | cut -d: -f2; done | awk '{s += $1} END {print s + 0}'; }
+    mb_sold=$(mb_field sold); mb_failed=$(mb_field failedWebhooks); mb_reordered=$(mb_field reordered)
+    read -r mb_states mb_undetected mb_confirmed mb_pending mb_cancelled mb_price <<< "$(mongo_eval "
+      const b = '$model_b'.split(',');
+      const r = s => db.reservations.countDocuments({channelModel: 'B', status: s});
+      print([
+        db.external_reservation_states.countDocuments({channel: {\$in: b}}),
+        db.external_reservation_states.countDocuments({channel: {\$in: b}, lastExternalStatus: 'CONFIRMED', reservationId: null}),
+        r('CONFIRMED'), r('PENDING_REVIEW'), r('CANCELLED'),
+        db.review_items.countDocuments({type: 'PRICE_MISMATCH'}),
+      ].join(' '))" | tail -1)"
+    mb_conflicts=$(curl -fs "$core/actuator/prometheus" | awk '/^staygate_inbound_events_total\{/ && /result="conflict"/ {s += $NF} END {printf "%d", s}')
+    mb_detection="$(p95_from "$out/buckets-before.txt" "$out/buckets-after.txt" staygate_modelb_detection | tr ' ' '\n' | grep -E '^all=' | tr -d '\n' || true)"
+fi
 sample_count=$(( $(wc -l < "$samples") - 1 ))
 mismatch_samples=$(awk -F'\t' 'NR > 1 && $3 > 0' "$samples" | wc -l | tr -d ' ')
 over_samples=$(awk -F'\t' 'NR > 1 && $4 > 0' "$samples" | wc -l | tr -d ' ')
 curl -fs "$core/actuator/prometheus" > "$out/core-metrics.txt" || true
 curl -fs "$sim/actuator/prometheus" > "$out/sim-metrics.txt" || true
+# Mongo 명령별 평균·누적 상위 10개 (core 드라이버 지표, 프로세스 시작부터 누적. kill-worker는 재시작 뒤 구간만)
+awk '
+    /^mongodb_driver_commands_seconds_(count|sum)\{/ && /status="SUCCESS"/ {
+        match($0, /collection="[^"]*"/); c = substr($0, RSTART + 12, RLENGTH - 13)
+        match($0, /command="[^"]*"/); m = substr($0, RSTART + 9, RLENGTH - 10)
+        k = c " " m
+        if ($0 ~ /_count\{/) n[k] += $NF; else t[k] += $NF
+    }
+    END { for (k in n) if (n[k] > 0) printf "%-45s n=%8d avg=%7.1fms total=%8.1fs\n", k, n[k], 1000 * t[k] / n[k], t[k] }
+' "$out/core-metrics.txt" | sort -t= -k4 -rn | head -10 > "$out/mongo-commands.txt" || true
 prom_buckets="n/a"
 if curl -fs "http://localhost:9090/-/ready" >/dev/null 2>&1; then
     prom_buckets=$(curl -fs "http://localhost:9090/api/v1/query?query=count(staygate_delivery_propagation_seconds_bucket)" | grep -o '"[0-9]*"\]' | tr -d '"]' || echo 0)
@@ -236,12 +346,21 @@ cat > "$out/result.json" <<EOF
   "convergedAfterSeconds": "${converged:-not within ${converge_limit}s}",
   "finalCheckerExitCode": $final_code, "finalViolations": "$(violations_by_check "$out/checker-final.txt")",
   "samplesDuringTraffic": $sample_count, "samplesWithChannelMismatch": $mismatch_samples, "samplesWithOverConfirm": $over_samples,
+  "profile": "$profile", "cancelRatio": $cancel_ratio, "coreArgs": "${CORE_ARGS:-}",
+  "cpuLimits": "${mongo_cpus:+mongo=$mongo_cpus k6=$k6_cpus core=$core_mask sim=$sim_mask}", "sampleIntervalSeconds": $sample_interval,
   "propagationP95Seconds": "$p95",
+  "stageP95Seconds": "$stages",
+  "dispatchStepP95Seconds": "$dispatch_steps", "dispatchAvgEventsPerRound": "$dispatch_avg_events",
   "simulatorDuplicateApplies": $dup_applies,
+  "modelB": { "channels": "$model_b", "sold": $mb_sold, "externalStates": $mb_states, "undetected": $mb_undetected,
+              "detectedConflicts": $mb_conflicts, "confirmed": $mb_confirmed, "pendingReview": $mb_pending, "cancelled": $mb_cancelled,
+              "priceMismatchItems": $mb_price, "reorderedSales": $mb_reordered, "failedWebhooks": $mb_failed, "detectionP95Seconds": "$mb_detection" },
   "prometheusPropagationBucketSeries": "$prom_buckets"
 }
 EOF
 tee -a "$out/run.log" < "$out/result.json"
+log "Mongo 명령 누적 상위 10개 (core)"
+tee -a "$out/run.log" < "$out/mongo-commands.txt"
 
 # 판정
 [ "$final_code" -eq 0 ] || fail "최종 검사기 위반(또는 판정 불가 $final_code): $(violations_by_check "$out/checker-final.txt")"
@@ -250,6 +369,12 @@ tee -a "$out/run.log" < "$out/result.json"
 [ "$dup_applies" -eq 0 ] || fail "시뮬레이터 중복 적용 $dup_applies건"
 [ "$k6_code" -eq 0 ] || fail "k6 실패 (이상 신호 또는 실행 오류, 종료 코드 $k6_code)"
 case "$mode" in
+    modelb)
+        # 모델 B는 초과 판매를 막지 못한다. 보장은 "모든 외부 판매를 받아 중앙 재고는 넘치지 않고, 확보 못 한 건은 빠짐없이 PENDING_REVIEW"
+        [ "$mb_failed" -eq 0 ] || fail "채널이 끝내 보내지 못한 웹훅 $mb_failed건"
+        [ "$mb_states" -eq "$mb_sold" ] || fail "외부 판매 $mb_sold건 중 core에 기록된 외부 상태 $mb_states건 (누락)"
+        [ "$mb_undetected" -eq 0 ] || fail "외부 확정인데 예약이 없는 외부 상태 $mb_undetected건 (미탐지)"
+        [ "$mb_conflicts" -gt 0 ] || log "주의: 이번 실행에서는 확보 실패(초과 판매)가 재현되지 않았다 (탐지 0건)" ;;
     normal)
         echo "$p95" | grep -oE 'all=[0-9.]+' | awk -F= '{exit !($2 < 2)}' || fail "정상 시 전파 p95가 2초 이상: $p95" ;;
     isolation)
