@@ -101,7 +101,8 @@ export default function () {
     modelB(roomTypeId, s);
     return;
   }
-  if (Math.random() < DIRECT_RATIO) {
+  // 모든 채널이 모델 B면 모델 A 채널 예약은 없다 → 공개 API 직접 호출만 한다
+  if (CHANNELS.length === 0 || Math.random() < DIRECT_RATIO) {
     direct(roomTypeId, s);
     return;
   }

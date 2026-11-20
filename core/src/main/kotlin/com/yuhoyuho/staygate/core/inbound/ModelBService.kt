@@ -196,6 +196,14 @@ class ModelBService(
         val existing = current(event)
         return when (event.externalStatus) {
             ExternalStatus.CONFIRMED -> if (existing != null) {
+                if (existing.status in ENDED) {
+                    // 외부 취소로 끝난 예약을 채널이 다시 확정했다. 끝난 예약은 되살리지 않고(상태 표에 전이 없음), 외부 상태도 올리지 않는다
+                    // (예외로 트랜잭션 전체 abort) → 채널에 4xx로 알리고 운영자가 새 예약으로 처리한다 (ADR 0012-15, 코드 리뷰)
+                    throw StayGateException(
+                        ErrorCode.EXTERNAL_REOPEN_NOT_SUPPORTED,
+                        "${existing.status} 예약은 다시 확정할 수 없습니다. 새 외부 예약 번호로 보내세요 reservationId=${existing.reservationId}",
+                    )
+                }
                 if (existing.creationRequestHash != event.stayHash()) {
                     throw StayGateException(ErrorCode.STAY_CHANGE_NOT_SUPPORTED, "같은 외부 예약의 숙박 내용이 바뀌었습니다 (숙박 변경은 지원하지 않습니다)")
                 }
@@ -263,11 +271,12 @@ class ModelBService(
         val changed = when (reservation.status) {
             ReservationStatus.CONFIRMED -> transitions.cancelWithin(id, now)
             ReservationStatus.PENDING_REVIEW -> transitions.moveWithin(id, ReservationStatus.PENDING_REVIEW, ReservationStatus.CANCELLED, now)
-                ?.also { reviews.resolveOpen(id, ReviewType.MODEL_B_CONFLICT, ReviewResolution.EXTERNALLY_CANCELLED, now) }
             ReservationStatus.REJECTING -> transitions.moveWithin(id, ReservationStatus.REJECTING, ReservationStatus.REJECTED, now)
             // ASSIGNED 외부 취소(객실 배정 해제)는 Phase 4. 그 밖의 상태(CANCELLED·REJECTED 등)는 이미 끝났다
             else -> null
         }
+        // 끝난 예약에 남은 검토 항목(확보 실패·가격 불일치)은 운영자가 처리할 것이 없다 → 함께 닫는다 (코드 리뷰)
+        if (changed != null) ReviewType.entries.forEach { reviews.resolveOpen(id, it, ReviewResolution.EXTERNALLY_CANCELLED, now) }
         return changed ?: reservations.find(id) ?: reservation
     }
 
@@ -320,6 +329,7 @@ class ModelBService(
         const val STALE = "stale"
         const val DUPLICATE = "duplicate"
         const val CONFLICT = "conflict"
+        val ENDED = setOf(ReservationStatus.CANCELLED, ReservationStatus.REJECTED)
         val log = LoggerFactory.getLogger(ModelBService::class.java)
     }
 }

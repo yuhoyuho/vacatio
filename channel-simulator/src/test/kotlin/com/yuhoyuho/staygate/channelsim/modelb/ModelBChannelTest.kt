@@ -103,7 +103,8 @@ class ModelBChannelTest(
         // 채널 자체 판매로 바뀐 값은 어떤 core 버전과도 맞지 않는다 → 대사가 뒤처짐(appliedVersion < core)으로 보고 다시 연다
         assertThat(sold.appliedVersion).isEqualTo(-1)
 
-        val again = store.channel("airbnb")!!.applyInventory("rt-1", "2026-12-24", InventoryCommand("cmd-refresh", 1, 1))
+        // core는 commandId = hash(대상, 리소스, 버전)이라 같은 버전을 다시 보내면 처음과 같은 commandId다 (코드 리뷰)
+        val again = store.channel("airbnb")!!.applyInventory("rt-1", "2026-12-24", InventoryCommand("cmd-airbnb-2026-12-24-1", 1, 1))
 
         assertThat(again.result.name).isEqualTo("APPLIED")
         assertThat(store.channel("airbnb")!!.inventory("rt-1", "2026-12-24")!!.available).isEqualTo(1)

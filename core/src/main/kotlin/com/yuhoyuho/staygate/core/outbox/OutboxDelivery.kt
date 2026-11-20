@@ -359,7 +359,8 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
             mongoTemplate.getCollection(OutboxDelivery.COLLECTION).bulkWrite(models, BulkWriteOptions().ordered(false))
             items.size
         } catch (e: MongoBulkWriteException) {
-            if (e.writeErrors.any { ErrorCategory.fromErrorCode(it.code) != ErrorCategory.DUPLICATE_KEY }) throw e
+            // 쓰기 확인 오류(writeConcernError)는 반영 여부를 모른다 → 다시 연 것으로 세지 않고 던진다 (코드 리뷰)
+            if (e.writeConcernError != null || e.writeErrors.any { ErrorCategory.fromErrorCode(it.code) != ErrorCategory.DUPLICATE_KEY }) throw e
             items.size - e.writeErrors.size
         }
     }

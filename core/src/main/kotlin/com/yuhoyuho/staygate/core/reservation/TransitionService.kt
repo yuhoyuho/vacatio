@@ -1,5 +1,6 @@
 package com.yuhoyuho.staygate.core.reservation
 
+import com.yuhoyuho.staygate.contracts.channel.ChannelModel
 import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.nowMillis
@@ -79,6 +80,11 @@ class TransitionService(
 
     /** HOLD·CONFIRMED에서 CANCELLED. 이전 상태에 따라 held 또는 confirmed를 반환한다. 이미 CANCELLED면 no-op. */
     fun cancel(reservationId: String, now: Instant = clock.nowMillis()): ReservationResponse = txRunner.run("cancel") {
+        // 모델 B 예약은 채널이 외부에서 확정한 것이다. 우리 쪽 취소는 외부 상태와 어긋나고 풀린 재고가 다시 팔린다 →
+        // 채널의 취소 웹훅(ModelBService)이나 운영자 거절(REJECTING → 채널 취소)로만 끝낸다 (코드 리뷰)
+        if (existing(reservationId).channelModel == ChannelModel.B) {
+            throw StayGateException(ErrorCode.CHANNEL_MODEL_MISMATCH, "모델 B 예약은 채널 취소 웹훅이나 리뷰 큐 거절로만 끝낼 수 있습니다 reservationId=$reservationId")
+        }
         val cancelled = cancelWithin(reservationId, now)
         if (cancelled == null) {
             val current = existing(reservationId)

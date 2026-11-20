@@ -266,7 +266,7 @@ wait "$k6_pid" || k6_code=$?
 log "k6 종료 코드 $k6_code ($(grep 'k6 summary' "$out/k6.log" | tail -1))"
 
 # 모델 B: 채널이 아직 보내지 않은 웹훅(지연·재시도 중)이 다 나갈 때까지 기다린다. 그 전에는 판매 수와 core 기록을 비교할 수 없다
-mb_outstanding() { curl -fs "$sim/admin/model-b/stats" | grep -o '"outstanding":[0-9]*' | head -1 | cut -d: -f2; }
+mb_outstanding() { curl -fs "$sim/admin/model-b/stats" | grep -o '"outstanding":[0-9]*' | cut -d: -f2 | awk '{s += $1} END {print s + 0}'; }
 if [ -n "$model_b" ]; then
     for _ in $(seq 1 120); do [ "$(mb_outstanding)" = "0" ] && break; sleep 1; done
     log "모델 B 웹훅 대기 남음: $(mb_outstanding)"

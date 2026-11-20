@@ -95,6 +95,12 @@ class OutboxDispatcher(
             val ids = events.map { it.eventId }
             taken += ids
             inFlight += ids
+            // 종료 중(destroy 뒤)에는 풀이 작업을 거절한다 → 잡아 둔 자리와 처리 중 표시를 돌려준다 (코드 리뷰)
+            if (pool.isShutdown) {
+                inFlight -= ids.toSet()
+                slots.release()
+                break
+            }
             started += pool.submit<Int> {
                 try {
                     process(events)

@@ -10,6 +10,7 @@ import org.springframework.http.MediaType
 import org.springframework.http.ProblemDetail
 import org.springframework.stereotype.Component
 import org.springframework.web.filter.OncePerRequestFilter
+import org.springframework.web.util.UrlPathHelper
 import tools.jackson.databind.json.JsonMapper
 import java.security.MessageDigest
 
@@ -30,9 +31,13 @@ class AdminTokenFilter(
         require(token.isNotBlank()) { "staygate.admin.token이 비어 있습니다" }
     }
 
+    /**
+     * 판정은 Spring MVC가 컨트롤러를 고를 때와 같은 경로로 한다: 컨텍스트 경로 제외, 디코딩, `;` 경로 파라미터 제거, 연속 `/` 정리.
+     * 원본 requestURI로 비교하면 `/admin;x=1/...`·`/%61dmin/...`이 필터를 건너뛰고도 같은 컨트롤러에 닿는다 (코드 리뷰).
+     */
     override fun shouldNotFilter(request: HttpServletRequest): Boolean {
-        val uri = request.requestURI
-        return !(uri == PREFIX || uri.startsWith("$PREFIX/"))
+        val path = PATHS.getPathWithinApplication(request).replace(SLASHES, "/")
+        return !(path == PREFIX || path.startsWith("$PREFIX/"))
     }
 
     override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain) {
@@ -56,6 +61,11 @@ class AdminTokenFilter(
     companion object {
         const val HEADER = "X-Admin-Token"
         private const val PREFIX = "/admin"
+        private val SLASHES = Regex("/{2,}")
+        private val PATHS = UrlPathHelper().apply {
+            setUrlDecode(true)
+            setRemoveSemicolonContent(true)
+        }
         private val log = LoggerFactory.getLogger(AdminTokenFilter::class.java)
     }
 }

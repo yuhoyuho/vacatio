@@ -100,11 +100,11 @@ class ModelBChannel(
         val reordered = AtomicLong()
         val rejectCancels = AtomicLong()
         val failed = AtomicLong()
+        val outstanding = AtomicInteger()
         val responses = ConcurrentHashMap<String, AtomicLong>()
     }
 
     private val counters = ConcurrentHashMap<String, Counters>()
-    private val outstanding = AtomicInteger()
 
     /** (channel:externalReservationId) → 외부 예약 정보. REJECTING을 받으면 다음 버전으로 취소한다. */
     private data class External(val request: ModelBBookingRequest, val total: Long, val version: AtomicLong)
@@ -168,7 +168,7 @@ class ModelBChannel(
         val c = counters(channel)
         return ModelBStats(
             c.sold.get(), c.soldOutLocal.get(), c.sent.get(), c.retries.get(), c.duplicates.get(), c.reordered.get(), c.rejectCancels.get(),
-            c.failed.get(), outstanding.get().toLong(), c.responses.mapValues { it.value.get() },
+            c.failed.get(), c.outstanding.get().toLong(), c.responses.mapValues { it.value.get() },
         )
     }
 
@@ -182,14 +182,15 @@ class ModelBChannel(
     }
 
     private fun schedule(channel: String, delayMs: Long, task: () -> Unit) {
-        outstanding.incrementAndGet()
+        val pending = counters(channel).outstanding
+        pending.incrementAndGet()
         pool.schedule({
             try {
                 task()
             } catch (e: Exception) {
                 log.warn("모델 B 웹훅 작업 실패 channel={}", channel, e)
             } finally {
-                outstanding.decrementAndGet()
+                pending.decrementAndGet()
             }
         }, delayMs, TimeUnit.MILLISECONDS)
     }

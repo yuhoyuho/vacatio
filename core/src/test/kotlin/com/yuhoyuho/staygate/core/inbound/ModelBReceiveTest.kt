@@ -225,6 +225,54 @@ class ModelBReceiveTest(
     }
 
     @Test
+    fun `공개 취소 API로는 모델 B 예약을 취소할 수 없다`() {
+        fx.room("rt-1", CHECK_IN, days = 2, total = 3)
+        webhook.send(event())
+        val r = reservation()
+
+        mockMvc.request(HttpMethod.POST, "/reservations/${r.reservationId}/cancel").andExpect {
+            status { isConflict() }
+            jsonPath("$.code") { value("CHANNEL_MODEL_MISMATCH") }
+        }
+
+        assertThat(reservation().status).isEqualTo(ReservationStatus.CONFIRMED)
+        listOf(night1, night2).forEach { assertThat(fx.day("rt-1", it).confirmed).isEqualTo(1) }
+        assertCheckerClean()
+    }
+
+    @Test
+    fun `외부 취소로 끝난 예약에 더 높은 버전의 재확정이 오면 422이고 외부 상태도 바꾸지 않는다`() {
+        fx.room("rt-1", CHECK_IN, days = 2, total = 3)
+        webhook.send(event())
+        webhook.send(event(version = 2, status = ExternalStatus.CANCELLED))
+
+        webhook.send(event(version = 3)).andExpect {
+            status { isUnprocessableContent() }
+            jsonPath("$.code") { value("EXTERNAL_REOPEN_NOT_SUPPORTED") }
+        }
+
+        assertThat(reservation().status).isEqualTo(ReservationStatus.CANCELLED)
+        val state = mongoTemplate.findAll(ExternalReservationState::class.java).single()
+        assertThat(state.lastExternalVersion).isEqualTo(2)
+        assertThat(state.lastExternalStatus).isEqualTo(ExternalStatus.CANCELLED)
+        assertCheckerClean()
+    }
+
+    @Test
+    fun `외부 취소되면 같은 예약의 가격 불일치 항목도 함께 닫힌다`() {
+        fx.room("rt-1", CHECK_IN, days = 2, total = 3)
+        webhook.send(event(reportedTotal = 1))
+
+        webhook.send(event(version = 2, status = ExternalStatus.CANCELLED))
+
+        assertThat(reviewItems()).singleElement().satisfies({
+            assertThat(it.type).isEqualTo(ReviewType.PRICE_MISMATCH)
+            assertThat(it.status).isEqualTo(ReviewStatus.RESOLVED)
+            assertThat(it.resolution).isEqualTo(ReviewResolution.EXTERNALLY_CANCELLED)
+        })
+    }
+
+    @Test
     fun `모델 B 채널은 HOLD·확정·취소 API를 쓸 수 없다`() {
         fx.room("rt-1", CHECK_IN, days = 2, total = 3)
         val quoteId = fx.quote("rt-1", night1, night1.plusDays(2)).quoteId

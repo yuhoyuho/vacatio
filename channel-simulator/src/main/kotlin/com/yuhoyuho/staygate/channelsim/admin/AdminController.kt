@@ -57,7 +57,9 @@ class CoreAddressController(private val core: CoreClient) {
 
     @PutMapping("/admin/core")
     fun redirect(@RequestBody address: CoreAddress): CoreAddress {
-        require(address.baseUrl.startsWith("http://") || address.baseUrl.startsWith("https://")) { "baseUrl은 http(s) 주소여야 합니다" }
+        // 서명된 채널 요청이 가는 곳이다 → 같은 PC의 core만 허용한다 (테스트가 랜덤 포트의 core를 가리킬 때만 쓴다, 코드 리뷰)
+        val host = runCatching { java.net.URI(address.baseUrl) }.getOrNull()?.takeIf { it.scheme == "http" || it.scheme == "https" }?.host
+        require(host == "localhost" || host == "127.0.0.1") { "baseUrl은 localhost의 http(s) 주소여야 합니다" }
         core.redirect(address.baseUrl)
         return CoreAddress(core.baseUrl)
     }
