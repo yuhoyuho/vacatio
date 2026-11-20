@@ -16,8 +16,8 @@
 | P8 | 운영자 API·인증·재처리·타임라인 | DONE | dd90159 | 8 (실패 7 먼저) |
 | P9 | 지표·Grafana | DONE | 63a5c53, 0dab937 | 지표 1 + 대시보드 3 |
 | P10 | modelb 실험·CI·리포트 04 | DONE | b710682, 5641d37, c3f5781 | 50 VU·강한 장애 통과 |
-| P11 | 리포트 01·README | DOING | c3f5781 (01) | README 남음 |
-| 마감 | 코드 리뷰·반복 테스트·PR | DOING | 6ff5170 | 리뷰·20회 반복 완료, PR 남음 |
+| P11 | 리포트 01·README | DONE | c3f5781, 60abb79 | |
+| 마감 | 코드 리뷰·반복 테스트·PR | DOING | 6ff5170 | PR #4 생성, CI·사용자 승인·squash 머지 남음 |
 
 ## 현재 작업
 P10 modelb 실험
