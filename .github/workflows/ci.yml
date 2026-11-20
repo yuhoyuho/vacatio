@@ -124,6 +124,11 @@ jobs:
           kill "$(cat core.pid)"   # E2E용 core(8080)와 같은 DB를 쓰지 않게 내린다
           VUS=10 DURATION=1m scripts/experiment-phase2.sh faults
 
+      # Phase 3 모델 B 축소판 (ADR 0012): airbnb·booking을 모델 B로, 웹훅 지연·중복·순서 역전·응답 유실 주입
+      # → 모든 외부 판매 도착, 미탐지 0, 웹훅 최종 실패 0, 검사기 위반 0(중앙 재고 초과 0·외부 상태 일관성), 수렴
+      - name: Phase 3 experiment (reduced, modelb)
+        run: SKIP_BUILD=1 VUS=10 DURATION=1m scripts/experiment-phase2.sh modelb
+
       - name: Upload experiment results
         if: always()
         uses: actions/upload-artifact@v4
