@@ -71,6 +71,12 @@ data class Reservation(
     val reportedTotal: Long? = null,
     val priceMismatch: Boolean = false,
     val externalConfirmedAt: Instant? = null,
+    // 객실 배정 (Phase 4, ADR 0013): 배정 때 채운다. assignedNights는 배정 시점에 남아 있던 숙박일(= RoomNight를 만든 날짜)
+    val roomId: String? = null,
+    val assignedNights: List<String>? = null,
+    val assignedAt: Instant? = null,
+    val checkedInAt: Instant? = null,
+    val checkedOutAt: Instant? = null,
     val version: Long,
     val createdAt: Instant,
     val updatedAt: Instant,
@@ -98,6 +104,8 @@ class ReservationSchema {
             ),
             // 만료 워커: status == HOLD && expiresAt <= now (TTL 인덱스는 쓰지 않는다, PLAN 5.2)
             IndexModel(Indexes.ascending("status", "expiresAt"), IndexOptions().name("status_expires_at")),
+            // 배정 워커: status == CONFIRMED && checkIn <= 오늘, 체크인 순 (ADR 0013-2)
+            IndexModel(Indexes.ascending("status", "checkIn", "createdAt"), IndexOptions().name("status_check_in")),
         ),
     )
 }

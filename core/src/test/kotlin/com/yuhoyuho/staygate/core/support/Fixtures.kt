@@ -10,6 +10,7 @@ import com.yuhoyuho.staygate.core.quote.QuoteRequest
 import com.yuhoyuho.staygate.core.quote.QuoteService
 import com.yuhoyuho.staygate.core.quote.RateOperations
 import com.yuhoyuho.staygate.core.reservation.Reservation
+import com.yuhoyuho.staygate.core.room.Room
 import org.springframework.data.domain.Sort
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.data.mongodb.core.query.Criteria
@@ -32,6 +33,13 @@ class Fixtures(
         inventory.seed(propertyId, roomTypeId, dates, total)
         dates.forEach { rates.seed(roomTypeId, it, price) }
     }
+
+    /** 객실 [count]개: `{roomTypeId}-{번호 두 자리}`, 도어락 `dl-{roomId}` (번호는 [startAt]부터). */
+    fun rooms(roomTypeId: String, count: Int, startAt: Int = 1, propertyId: String = "p1"): List<Room> =
+        (startAt until startAt + count).map { n ->
+            val roomId = "$roomTypeId-%02d".format(n)
+            mongoTemplate.insert(Room(roomId, propertyId, roomTypeId, "dl-$roomId"))
+        }
 
     fun quote(roomTypeId: String, checkIn: LocalDate, checkOut: LocalDate): Quote =
         quotes.issue(QuoteRequest(roomTypeId, checkIn, checkOut, quantity = 1))

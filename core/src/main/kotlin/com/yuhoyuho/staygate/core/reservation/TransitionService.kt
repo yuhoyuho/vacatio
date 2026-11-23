@@ -135,6 +135,18 @@ class TransitionService(
         return after(before, ReservationStatus.CONFIRMED, now)
     }
 
+    /**
+     * 호출자의 트랜잭션 안에서 CONFIRMED → ASSIGNED (객실 배정, ADR 0013-3). 재고·원장은 바뀌지 않는다 (PLAN 7절).
+     * [nights]는 RoomNight를 만든 숙박일(배정 시점에 남은 날짜)이다. 조건이 맞지 않으면 null.
+     */
+    fun assignWithin(reservationId: String, roomId: String, nights: List<String>, now: Instant): Reservation? {
+        val before = transition(
+            reservationId, setOf(ReservationStatus.CONFIRMED), ReservationStatus.ASSIGNED, now,
+            fields = mapOf("roomId" to roomId, "assignedNights" to nights, "assignedAt" to now),
+        ) ?: return null
+        return after(before.copy(roomId = roomId, assignedNights = nights, assignedAt = now), ReservationStatus.ASSIGNED, now)
+    }
+
     /** `status == HOLD && expiresAt <= now`일 때만 EXPIRED. 만료 워커가 건마다 부른다. 이미 다른 전이가 이겼으면 false. */
     fun expire(reservationId: String, now: Instant = clock.nowMillis()): Boolean = txRunner.run("expire") {
         val before = transition(reservationId, setOf(ReservationStatus.HOLD), ReservationStatus.EXPIRED, now, Criteria.where("expiresAt").lte(now))
@@ -154,12 +166,15 @@ class TransitionService(
         to: ReservationStatus,
         now: Instant,
         extra: Criteria? = null,
+        fields: Map<String, Any?> = emptyMap(),
     ): Reservation? {
         check(from.all { ReservationTransitions.allowed(it, to) }) { "허용표에 없는 전이 $from → $to" }
         val condition = Criteria.where("_id").`is`(reservationId).and("status").`in`(from)
+        val update = Update().set("status", to).set("updatedAt", now).inc("version", 1)
+        fields.forEach { (name, value) -> update.set(name, value) }
         return mongoTemplate.findAndModify(
             Query(if (extra == null) condition else condition.andOperator(extra)),
-            Update().set("status", to).set("updatedAt", now).inc("version", 1),
+            update,
             FindAndModifyOptions.options().returnNew(false),
             Reservation::class.java,
         )

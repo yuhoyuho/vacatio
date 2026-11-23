@@ -160,7 +160,8 @@ class OutboxDispatcher(
             val occurredAt = group.minOf { it.occurredAt }
             // 모델 B 확보 실패 보류(PENDING_REVIEW)는 채널에 보내지 않는다 (ADR 0012-6). 채널 입장에서 이 예약은 이미 확정이다.
             // 뒤이은 수용(CONFIRMED)·거절(REJECTING) 이벤트가 오면 그 버전으로 작업이 생긴다
-            if (aggregateType == AggregateType.RESERVATION && group.all { it.type == UNSENT_RESERVATION_STATUS }) return@flatMap emptyList()
+            // 객실 배정·체크인·체크아웃도 채널에 보내지 않는다 (ADR 0013-7). 객실·출입은 내부 운영 정보다
+            if (aggregateType == AggregateType.RESERVATION && group.all { it.type in UNSENT_RESERVATION_STATUSES }) return@flatMap emptyList()
             destinations(aggregateType, key, group.first().eventId, owners).map { destination ->
                 DeliveryChange(destination, aggregateType.toResourceType(), key, version, occurredAt)
             }
@@ -203,7 +204,7 @@ class OutboxDispatcher(
     }
 
     private companion object {
-        const val UNSENT_RESERVATION_STATUS = "PENDING_REVIEW"
+        val UNSENT_RESERVATION_STATUSES = setOf("PENDING_REVIEW", "ASSIGNED", "CHECKED_IN", "CHECKED_OUT")
         val log = LoggerFactory.getLogger(OutboxDispatcher::class.java)
     }
 }

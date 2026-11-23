@@ -4,6 +4,7 @@ import com.yuhoyuho.staygate.contracts.channel.ResourceType
 import com.yuhoyuho.staygate.core.inventory.InventoryDay
 import com.yuhoyuho.staygate.core.outbox.OutboxDelivery
 import com.yuhoyuho.staygate.core.reservation.Reservation
+import com.yuhoyuho.staygate.core.reservation.ReservationStatus
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.data.mongodb.core.query.Criteria
 import org.springframework.data.mongodb.core.query.Query
@@ -62,5 +63,11 @@ class DeliveryStateReader(private val mongoTemplate: MongoTemplate) {
 
     private fun InventoryDay.toState() = LatestState.Inventory(roomTypeId, date, exposedAvailable(), version)
 
-    private fun Reservation.toState() = LatestState.Reservation(reservationId, externalReservationId, status.name, version)
+    /** 채널에는 객실 배정·체크인·체크아웃을 알리지 않는다. 채널 입장에서는 CONFIRMED다 (ADR 0013-7). */
+    private fun Reservation.toState() = LatestState.Reservation(reservationId, externalReservationId, channelStatus(status).name, version)
+
+    private fun channelStatus(status: ReservationStatus): ReservationStatus = when (status) {
+        ReservationStatus.ASSIGNED, ReservationStatus.CHECKED_IN, ReservationStatus.CHECKED_OUT -> ReservationStatus.CONFIRMED
+        else -> status
+    }
 }

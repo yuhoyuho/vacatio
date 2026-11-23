@@ -24,12 +24,21 @@ enum class ReviewType {
 
     /** 채널이 받은 금액과 중앙 가격이 다르다. 예약 진행은 막지 않는다 */
     PRICE_MISMATCH,
+
+    /** 체크인 당일 빈 객실이 없다 (배정 전제가 깨짐). 예약은 CONFIRMED로 남고 다음 회차에 다시 시도한다 (ADR 0013-11) */
+    ROOM_ASSIGNMENT_FAILED,
+
+    /** 회수를 요청한 지 15분이 지나도 도어락이 확인하지 않았다 → 현장 조치 (ADR 0013-10) */
+    DOORLOCK_REVOKE_UNCONFIRMED,
 }
 
 enum class ReviewStatus { OPEN, RESOLVED }
 
-/** 처리 결과. EXTERNALLY_CANCELLED는 운영자 처리 전에 채널이 예약을 취소해 저절로 끝난 경우다. */
-enum class ReviewResolution { ACCEPTED, REJECTED, ACKNOWLEDGED, EXTERNALLY_CANCELLED }
+/**
+ * 처리 결과. EXTERNALLY_CANCELLED는 운영자 처리 전에 채널이 예약을 취소해 저절로 끝난 경우다.
+ * CONFIRMED_LATE는 운영자 처리 전에 시스템이 늦게나마 해결한 경우다 (늦은 배정, 늦은 회수 확인. ADR 0013-10·11).
+ */
+enum class ReviewResolution { ACCEPTED, REJECTED, ACKNOWLEDGED, EXTERNALLY_CANCELLED, CONFIRMED_LATE }
 
 /**
  * 리뷰 큐 항목 (구현 명세 3절). 예약 상태와 같은 트랜잭션에서 만들고 닫는다.
@@ -75,6 +84,11 @@ class ReviewItemStore(private val mongoTemplate: MongoTemplate) {
         mongoTemplate.insert(ReviewItem(UUID.randomUUID().toString(), type, reservationId, channel, ReviewStatus.OPEN, detail = detail, createdAt = at))
 
     fun find(id: String): ReviewItem? = mongoTemplate.findById(id, ReviewItem::class.java)
+
+    fun findOpen(reservationId: String, type: ReviewType): ReviewItem? = mongoTemplate.findOne(
+        Query(Criteria.where("reservationId").`is`(reservationId).and("type").`is`(type).and("status").`is`(ReviewStatus.OPEN)),
+        ReviewItem::class.java,
+    )
 
     fun forReservation(reservationId: String): List<ReviewItem> =
         mongoTemplate.find(Query(Criteria.where("reservationId").`is`(reservationId)), ReviewItem::class.java)
