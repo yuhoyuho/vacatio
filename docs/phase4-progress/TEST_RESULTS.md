@@ -16,3 +16,4 @@ Docker Desktop이 꺼져 있으면 Testcontainers 테스트가 skip되면서 빌
 | 2026-11-23 | Q7 | 전체 빌드 | 402 tests, skip 0, fail 0 |
 | 2026-11-23 | Q8 | 전체 빌드 | 406 tests, skip 0, fail 0 |
 | 2026-11-23 | Q9 | 전체 빌드 | 417 tests, skip 0, fail 0 |
+| 2026-11-23 | Q10 | 전체 빌드 | 421 tests, skip 0, fail 0 |

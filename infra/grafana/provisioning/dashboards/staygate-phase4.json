@@ -1,0 +1,120 @@
+{
+  "uid": "staygate-phase4",
+  "title": "StayGate · Phase 4 객실 배정·도어락",
+  "description": "체크인 당일 배정 결과, 도어락 전달(상태 변경 → 도어락 반영) 지연과 5분 내 반영 비율, 회수 확인 지연과 미확인 회수(2분 경보·15분 운영자 큐), 도어락 대사 불일치, 시뮬레이터 장애. 안전성(되살아난 권한·배정 충돌·유효기간 밖 권한 0)은 독립 검사기로 판정하고, 이 대시보드는 진행성(측정값)을 본다. 지표 이름은 GrafanaPhase4DashboardTest·DoorlockMetricsTest가 앱 코드와 맞춰 본다.",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "5s",
+  "time": { "from": "now-30m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "도어락 반영 지연 p50·p95 (상태 변경 → 도어락 반영 확인, 초)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(staygate_delivery_propagation_seconds_bucket{destination=\"doorlock\"}[1m])))", "legendFormat": "p50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(staygate_delivery_propagation_seconds_bucket{destination=\"doorlock\"}[1m])))", "legendFormat": "p95" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "5분 내 반영 비율 (최근 10분)",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(staygate_delivery_propagation_seconds_bucket{destination=\"doorlock\",le=\"300.0\"}[10m])) / sum(increase(staygate_delivery_propagation_seconds_count{destination=\"doorlock\"}[10m]))", "legendFormat": "≤ 5분" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "도어락 미처리 작업 (재시도 대기·DLQ)",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "max(staygate_delivery_pending{destination=\"doorlock\"})", "legendFormat": "pending" },
+        { "refId": "B", "expr": "max(staygate_delivery_dlq{destination=\"doorlock\"})", "legendFormat": "DLQ" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "회수 확인 지연 p50·p95 (취소·체크아웃 → 도어락 회수 확인, 초)",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(staygate_doorlock_revoke_confirmation_seconds_bucket[5m])))", "legendFormat": "p50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(staygate_doorlock_revoke_confirmation_seconds_bucket[5m])))", "legendFormat": "p95" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "미확인 회수 (2분 초과 = 경보, 15분 초과 = 운영자 큐)",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "max by (age) (staygate_doorlock_revoke_unconfirmed)", "legendFormat": "{{age}}" },
+        { "refId": "B", "expr": "max by (type) (staygate_review_open{type=~\"DOORLOCK_REVOKE_UNCONFIRMED|ROOM_ASSIGNMENT_FAILED\"})", "legendFormat": "큐 {{type}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "도어락 전달 결과 (분당, 결과별)",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome) (increase(staygate_delivery_attempts_total{destination=\"doorlock\"}[1m]))", "legendFormat": "{{outcome}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "객실 배정 결과 (분당)",
+      "gridPos": { "x": 12, "y": 16, "w": 6, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome) (increase(staygate_room_assignment_total[1m]))", "legendFormat": "{{outcome}}" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "도어락 대사 불일치 (마지막 대사, 종류별)",
+      "gridPos": { "x": 18, "y": 16, "w": 6, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "max by (kind) (staygate_reconciliation_mismatches{channel=\"doorlock\"})", "legendFormat": "{{kind}}" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "도어락 시뮬레이터 주입 장애 (분당, 종류별)",
+      "gridPos": { "x": 0, "y": 24, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (kind) (increase(doorlocksim_faults_total[1m]))", "legendFormat": "{{kind}}" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "발급 확인 지연 p95 (배정 → 도어락 발급 확인, 초)",
+      "gridPos": { "x": 12, "y": 24, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(staygate_doorlock_issue_confirmation_seconds_bucket[5m])))", "legendFormat": "p95" }
+      ]
+    }
+  ]
+}
