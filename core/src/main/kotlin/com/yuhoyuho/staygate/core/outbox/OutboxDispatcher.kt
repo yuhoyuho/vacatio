@@ -196,11 +196,14 @@ class OutboxDispatcher(
                 listOfNotNull(owners[key]?.takeIf { it in channels.names })
             }
         }
+        // 도어락 전달 대상은 Q6(DoorlockPort·워커 라우팅)에서 붙인다. 그 전까지 권한 이벤트는 처리 완료로만 표시한다
+        AggregateType.CREDENTIAL -> emptyList()
     }
 
     private fun AggregateType.toResourceType() = when (this) {
         AggregateType.INVENTORY -> ResourceType.INVENTORY
         AggregateType.RESERVATION -> ResourceType.RESERVATION
+        AggregateType.CREDENTIAL -> ResourceType.CREDENTIAL
     }
 
     private companion object {

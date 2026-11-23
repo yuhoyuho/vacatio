@@ -5,6 +5,7 @@ import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.PROPERTY_ZONE
 import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.common.tx.TxRunner
+import com.yuhoyuho.staygate.core.credential.CredentialService
 import com.yuhoyuho.staygate.core.inventory.StayDates
 import com.yuhoyuho.staygate.core.reservation.Reservation
 import com.yuhoyuho.staygate.core.reservation.ReservationStatus
@@ -54,6 +55,7 @@ class RoomAssignmentService(
     private val transitions: TransitionService,
     private val reviews: ReviewItemStore,
     private val meterRegistry: MeterRegistry,
+    private val credentials: CredentialService,
 ) {
 
     fun assign(reservationId: String, today: LocalDate, now: Instant): AssignmentOutcome {
@@ -95,8 +97,9 @@ class RoomAssignmentService(
         val room = rooms.ofType(reservation.roomTypeId).firstOrNull { it.roomId !in occupied && it.roomId !in taken }
             ?: return AssignmentOutcome.NoRoom
         pick(room.roomId)
-        transitions.assignWithin(reservationId, room.roomId, nights, now) ?: return AssignmentOutcome.Skipped
+        val assigned = transitions.assignWithin(reservationId, room.roomId, nights, now) ?: return AssignmentOutcome.Skipped
         rooms.occupy(room, nights, reservationId, now)
+        credentials.issueWithin(assigned, room, now) // 발급은 배정 시점 (D-6)
         reviews.resolveOpen(reservationId, ReviewType.ROOM_ASSIGNMENT_FAILED, ReviewResolution.CONFIRMED_LATE, now)
         return AssignmentOutcome.Assigned(room.roomId)
     }

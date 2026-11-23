@@ -5,6 +5,8 @@ import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.common.tx.TxRunner
+import com.yuhoyuho.staygate.core.credential.CredentialService
+import com.yuhoyuho.staygate.core.room.RoomStore
 import com.yuhoyuho.staygate.core.inventory.InventoryOperations
 import com.yuhoyuho.staygate.core.inventory.LedgerTransition
 import com.yuhoyuho.staygate.core.inventory.StayDates
@@ -61,6 +63,8 @@ class TransitionService(
     private val reservations: ReservationStore,
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
+    private val rooms: RoomStore,
+    private val credentials: CredentialService,
 ) {
 
     /** `status == HOLD && expiresAt > now`일 때만 CONFIRMED. 이미 CONFIRMED면 현재 상태 그대로(no-op). */
@@ -95,20 +99,51 @@ class TransitionService(
     }
 
     /**
-     * 호출자의 트랜잭션 안에서 HOLD·CONFIRMED → CANCELLED + 재고 반환 (모델 B 외부 취소도 이것을 쓴다).
+     * 호출자의 트랜잭션 안에서 HOLD·CONFIRMED·ASSIGNED → CANCELLED + 재고 반환 (모델 B 외부 취소도 이것을 쓴다).
+     * ASSIGNED면 객실 점유(RoomNight)를 지우고 활성 권한을 회수한다 (ADR 0013-6·13). 숙박 중(CHECKED_IN)은 취소할 수 없다.
      * 조건이 맞지 않으면 null이고 아무것도 바꾸지 않는다.
      */
     fun cancelWithin(reservationId: String, now: Instant): Reservation? {
-        // ASSIGNED 취소(객실 배정 해제 포함)는 Phase 4에서 붙인다
-        val before = transition(reservationId, setOf(ReservationStatus.HOLD, ReservationStatus.CONFIRMED), ReservationStatus.CANCELLED, now)
-            ?: return null
+        val before = transition(
+            reservationId, setOf(ReservationStatus.HOLD, ReservationStatus.CONFIRMED, ReservationStatus.ASSIGNED), ReservationStatus.CANCELLED, now,
+        ) ?: return null
         before.nightDates().forEach { night ->
             when (before.status) {
                 ReservationStatus.HOLD -> inventory.releaseHeld(before.roomTypeId, night, reservationId, LedgerTransition.CANCEL, now)
                 else -> inventory.releaseConfirmed(before.roomTypeId, night, reservationId, now)
             }
         }
+        if (before.status == ReservationStatus.ASSIGNED) {
+            rooms.release(reservationId)
+            credentials.revokeWithin(reservationId, now)
+        }
         return after(before, ReservationStatus.CANCELLED, now)
+    }
+
+    /** 프런트 체크인: ASSIGNED → CHECKED_IN (ADR 0013-12). 권한은 바꾸지 않는다. 이미 CHECKED_IN이면 그대로. */
+    fun checkIn(reservationId: String, now: Instant = clock.nowMillis()): ReservationResponse = txRunner.run("check-in") {
+        val before = transition(reservationId, setOf(ReservationStatus.ASSIGNED), ReservationStatus.CHECKED_IN, now, fields = mapOf("checkedInAt" to now))
+        if (before == null) {
+            val current = existing(reservationId)
+            if (current.status == ReservationStatus.CHECKED_IN) return@run ReservationResponse.of(current)
+            throw invalid(current, ReservationStatus.CHECKED_IN)
+        }
+        ReservationResponse.of(after(before.copy(checkedInAt = now), ReservationStatus.CHECKED_IN, now))
+    }
+
+    /**
+     * 프런트 체크아웃: CHECKED_IN → CHECKED_OUT + 활성 권한 회수 (ADR 0013-6). 재고·RoomNight는 그대로 둔다 (ADR 0007-9, 0013-13).
+     * 이미 CHECKED_OUT이면 그대로.
+     */
+    fun checkOut(reservationId: String, now: Instant = clock.nowMillis()): ReservationResponse = txRunner.run("check-out") {
+        val before = transition(reservationId, setOf(ReservationStatus.CHECKED_IN), ReservationStatus.CHECKED_OUT, now, fields = mapOf("checkedOutAt" to now))
+        if (before == null) {
+            val current = existing(reservationId)
+            if (current.status == ReservationStatus.CHECKED_OUT) return@run ReservationResponse.of(current)
+            throw invalid(current, ReservationStatus.CHECKED_OUT)
+        }
+        credentials.revokeWithin(reservationId, now)
+        ReservationResponse.of(after(before.copy(checkedOutAt = now), ReservationStatus.CHECKED_OUT, now))
     }
 
     /**

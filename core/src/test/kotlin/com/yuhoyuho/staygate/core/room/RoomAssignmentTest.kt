@@ -3,6 +3,7 @@ package com.yuhoyuho.staygate.core.room
 import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.PROPERTY_ZONE
+import com.yuhoyuho.staygate.core.outbox.AggregateType
 import com.yuhoyuho.staygate.core.reservation.HoldCommand
 import com.yuhoyuho.staygate.core.reservation.HoldService
 import com.yuhoyuho.staygate.core.reservation.Reservation
@@ -69,7 +70,8 @@ class RoomAssignmentTest(
             .containsExactlyInAnyOrder(Triple("rt-1-01", "2026-12-01", id), Triple("rt-1-01", "2026-12-02", id))
         // 배정은 재고 수량을 바꾸지 않는다 → 원장 그대로 (PLAN 7절)
         assertThat(fx.ledger("rt-1")).hasSize(ledger)
-        assertThat(fx.outbox().last()).satisfies({
+        // 같은 트랜잭션에 권한 발급 이벤트(CREDENTIAL)도 남는다 (Q4) → 예약 이벤트만 본다
+        assertThat(fx.outbox().last { it.aggregateType == AggregateType.RESERVATION }).satisfies({
             assertThat(it.aggregateKey).isEqualTo(id)
             assertThat(it.type).isEqualTo("ASSIGNED")
             assertThat(it.aggregateVersion).isEqualTo(r.version)
