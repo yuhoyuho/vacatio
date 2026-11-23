@@ -12,15 +12,15 @@
 | Q5 | 도어락 시뮬레이터 | DONE | 33962d2 | 시뮬레이터 13 (구현 전 11건 실패) |
 | Q6 | 도어락 전달 (워커 재사용) | DONE | 51316bb | CredentialDeliveryTest 3 (v1 지연 → v2 → v1 STALE, 되살아난 권한 0), 398 tests |
 | Q7 | 도어락 대사 1분 | DONE | a4e55d6 | DoorlockReconcilerTest 4 (상태 유실·전면 장애→DLQ→수렴·unknown·범위), 402 tests |
-| Q8 | 회수 경보 2분·수동 큐 15분 | DONE | (이 커밋) | RevocationMonitorTest 4, 406 tests |
-| Q9 | 검사기 DoorlockChecks | TODO | | |
+| Q8 | 회수 경보 2분·수동 큐 15분 | DONE | c50381b | RevocationMonitorTest 4, 406 tests |
+| Q9 | 검사기 DoorlockChecks | DONE | (이 커밋) | 검사기 11 (DoorlockChecks 6 + 시뮬레이터 검사 5), CLI external-state 누락 발견·수정, 417 tests |
 | Q10 | 지표·Grafana | TODO | | |
 | Q11 | 실험 doorlock·doorlock-outage, CI, 리포트 05 | TODO | | |
 | Q12 | README, (선택) 422 inbound 기록 | TODO | | |
 | 마감 | 코드 리뷰·반복 테스트·PR | TODO | | |
 
 ## 현재 작업
-Q9 검사기
+Q10 지표·Grafana
 
 ## 다음 작업
-Q9 검사기
+Q10 지표·Grafana

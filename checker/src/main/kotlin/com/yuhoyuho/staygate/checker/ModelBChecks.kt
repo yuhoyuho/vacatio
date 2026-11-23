@@ -35,4 +35,4 @@ internal object ExternalStateCheck : Check {
  * 정합성 검사 전체 (실행 순서 = 보고 순서). 검사기 CLI와 core 동시성 테스트의 마지막 판정이 같은 목록을 쓴다 (ADR 0007-6).
  * 모델 B 데이터가 없으면 Phase 3 검사는 위반을 내지 않는다 → Phase 1·2 판정과 같다.
  */
-val consistencyChecks: List<Check> = phase1Checks + ExternalStateCheck
+val consistencyChecks: List<Check> = phase1Checks + ExternalStateCheck + doorlockChecks

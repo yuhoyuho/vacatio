@@ -26,7 +26,7 @@ object TestMongo {
     val database: MongoDatabase get() = client.getDatabase(DB)
 
     fun reset() {
-        listOf("inventory_days", "inventory_ledger", "reservations", "external_reservation_states").forEach { name ->
+        listOf("inventory_days", "inventory_ledger", "reservations", "external_reservation_states", "rooms", "room_nights", "credentials").forEach { name ->
             database.getCollection(name).drop()
             database.createCollection(name)
         }
@@ -69,6 +69,44 @@ class Seed(private val db: MongoDatabase = TestMongo.database) {
                 mapOf(
                     "_id" to id, "source" to "CHANNEL", "channel" to channel, "externalReservationId" to ext, "channelModel" to "B",
                     "roomTypeId" to roomTypeId, "nights" to nights, "status" to status, "quantity" to 1,
+                ),
+            ),
+        )
+    }
+
+    /** 객실 (rooms, Phase 4). */
+    fun room(roomId: String, roomTypeId: String) = apply {
+        db.getCollection("rooms").insertOne(Document(mapOf("_id" to roomId, "propertyId" to "p1", "roomTypeId" to roomTypeId, "doorlockDeviceId" to "dl-$roomId")))
+    }
+
+    /** 객실 × 숙박일 점유 (room_nights). 검사기 테스트 DB에는 unique 인덱스가 없어 중복도 넣을 수 있다. */
+    fun roomNight(roomId: String, roomTypeId: String, date: String, reservationId: String, id: String = "$roomId:$date") = apply {
+        db.getCollection("room_nights").insertOne(
+            Document(mapOf("_id" to id, "roomId" to roomId, "roomTypeId" to roomTypeId, "date" to date, "reservationId" to reservationId)),
+        )
+    }
+
+    /** 배정 이후 상태의 예약 (roomId·assignedNights·checkIn·checkOut 포함). */
+    fun assigned(id: String, roomTypeId: String, nights: List<String>, checkOut: String, status: String, roomId: String?) = apply {
+        db.getCollection("reservations").insertOne(
+            Document(
+                mapOf(
+                    "_id" to id, "source" to "API", "roomTypeId" to roomTypeId, "nights" to nights, "checkIn" to nights.first(), "checkOut" to checkOut,
+                    "status" to status, "quantity" to 1, "roomId" to roomId, "assignedNights" to roomId?.let { nights },
+                ),
+            ),
+        )
+    }
+
+    /** 출입 권한 (credentials). 시각은 Date로 저장한다 (core의 Instant 매핑과 같다). */
+    fun credential(reservationId: String, roomId: String, state: String, version: Long, validFrom: String, validUntil: String) = apply {
+        db.getCollection("credentials").insertOne(
+            Document(
+                mapOf(
+                    "_id" to "$reservationId:$roomId", "reservationId" to reservationId, "roomId" to roomId, "deviceId" to "dl-$roomId",
+                    "desiredState" to state, "version" to version,
+                    "validFrom" to java.util.Date.from(java.time.Instant.parse(validFrom)),
+                    "validUntil" to java.util.Date.from(java.time.Instant.parse(validUntil)),
                 ),
             ),
         )
