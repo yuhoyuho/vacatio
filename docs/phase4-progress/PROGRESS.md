@@ -15,12 +15,12 @@
 | Q8 | 회수 경보 2분·수동 큐 15분 | DONE | c50381b | RevocationMonitorTest 4, 406 tests |
 | Q9 | 검사기 DoorlockChecks | DONE | d4aec71 | 검사기 11 (DoorlockChecks 6 + 시뮬레이터 검사 5), CLI external-state 누락 발견·수정, 417 tests |
 | Q10 | 지표·Grafana | DONE | 8b25963 | DoorlockMetricsTest 1 + GrafanaPhase4DashboardTest 3 |
-| Q11 | 실험 doorlock·doorlock-outage, CI, 리포트 05 | DONE | (이 커밋) | doorlock 1,000건 PASS · outage 10분 PASS(수렴 73초) · modelb 재확인 PASS |
-| Q12 | README, (선택) 422 inbound 기록 | TODO | | |
-| 마감 | 코드 리뷰·반복 테스트·PR | TODO | | |
+| Q11 | 실험 doorlock·doorlock-outage, CI, 리포트 05 | DONE | 83080b3, b550a4a | doorlock 1,000건 PASS · outage 10분 PASS(수렴 73초) · modelb 재확인 PASS |
+| Q12 | README, (선택) 422 inbound 기록 | DONE (422는 이월) | f8f62fb | - |
+| 마감 | 코드 리뷰·반복 테스트·PR | DOING | (리뷰 수정 커밋) | 리뷰 9건 반영, 428 tests |
 
 ## 현재 작업
-Q12 README
+마감: PR·CI·사용자 승인 후 머지
 
 ## 다음 작업
-Q12 README
+마감: PR·CI·사용자 승인 후 머지
