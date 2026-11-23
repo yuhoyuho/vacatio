@@ -1,6 +1,8 @@
 package com.yuhoyuho.staygate.core.delivery
 
 import com.yuhoyuho.staygate.contracts.channel.ResourceType
+import com.yuhoyuho.staygate.contracts.doorlock.CredentialState
+import java.time.Instant
 import com.yuhoyuho.staygate.core.inventory.InventoryDay
 import com.yuhoyuho.staygate.core.outbox.OutboxDelivery
 import com.yuhoyuho.staygate.core.reservation.Reservation
@@ -20,6 +22,16 @@ sealed interface LatestState {
         val reservationId: String,
         val externalReservationId: String?,
         val status: String,
+        override val version: Long,
+    ) : LatestState
+
+    /** 출입 권한 (ADR 0013-8). 도어락에 있어야 할 상태와 유효기간. */
+    data class Credential(
+        val credentialId: String,
+        val deviceId: String,
+        val state: CredentialState,
+        val validFrom: Instant,
+        val validUntil: Instant,
         override val version: Long,
     ) : LatestState
 }
@@ -52,6 +64,18 @@ class DeliveryStateReader(private val mongoTemplate: MongoTemplate) {
                 Reservation::class.java,
             ).associateBy { it.reservationId }
             reservationJobs.forEach { job -> found[job.resourceKey]?.let { result[job.deliveryJobId] = it.toState() } }
+        }
+        val credentialJobs = jobs.filter { it.resourceType == ResourceType.CREDENTIAL }
+        if (credentialJobs.isNotEmpty()) {
+            val found = mongoTemplate.find(
+                Query(Criteria.where("_id").`in`(credentialJobs.map { it.resourceKey })),
+                com.yuhoyuho.staygate.core.credential.Credential::class.java,
+            ).associateBy { it.credentialId }
+            credentialJobs.forEach { job ->
+                found[job.resourceKey]?.let {
+                    result[job.deliveryJobId] = LatestState.Credential(it.credentialId, it.deviceId, it.desiredState, it.validFrom, it.validUntil, it.version)
+                }
+            }
         }
         return result
     }

@@ -18,6 +18,9 @@ import io.micrometer.core.instrument.MeterRegistry
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.yuhoyuho.staygate.core.doorlock.CredentialConfirmations
+import com.yuhoyuho.staygate.core.doorlock.DoorlockPort
+import com.yuhoyuho.staygate.core.doorlock.DoorlockProperties
 import org.springframework.beans.factory.annotation.Autowired
 import java.time.Duration
 import java.time.Instant
@@ -41,6 +44,10 @@ class DeliveryRecordFailureTest(
     @Autowired private val channels: ChannelProperties,
     @Autowired private val backoff: DeliveryBackoff,
     @Autowired private val meterRegistry: MeterRegistry,
+    @Autowired private val destinations: DeliveryDestinations,
+    @Autowired private val doorlockPort: DoorlockPort,
+    @Autowired private val doorlock: DoorlockProperties,
+    @Autowired private val confirmations: CredentialConfirmations,
     @Autowired private val fx: Fixtures,
 ) : DeliveryTestBase() {
 
@@ -58,7 +65,7 @@ class DeliveryRecordFailureTest(
     }
 
     private fun workerWith(store: DeliveryStore) = DeliveryWorker(
-        store, reader, port, channels, backoff, meterRegistry, clock,
+        store, reader, port, channels, backoff, meterRegistry, clock, destinations, doorlockPort, doorlock, confirmations,
         lease = Duration.ofSeconds(30), batchSize = 32, maxAttempts = 10, threadsPerChannel = 8,
     )
 

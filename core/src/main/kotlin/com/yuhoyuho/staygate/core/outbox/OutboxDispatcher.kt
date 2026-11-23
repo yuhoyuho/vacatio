@@ -1,6 +1,8 @@
 package com.yuhoyuho.staygate.core.outbox
 
 import com.yuhoyuho.staygate.contracts.channel.ResourceType
+import com.yuhoyuho.staygate.contracts.doorlock.DoorlockApiPaths
+import com.yuhoyuho.staygate.core.doorlock.DoorlockProperties
 import com.yuhoyuho.staygate.core.channel.ChannelProperties
 import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.reservation.Reservation
@@ -39,6 +41,7 @@ class OutboxDispatcher(
     private val channels: ChannelProperties,
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
+    private val doorlock: DoorlockProperties,
     @Value("\${staygate.outbox.dispatch-batch-size:300}") private val batchSize: Int,
     @Value("\${staygate.outbox.dispatch-pipeline:4}") private val pipeline: Int = 4,
 ) : DisposableBean {
@@ -196,8 +199,8 @@ class OutboxDispatcher(
                 listOfNotNull(owners[key]?.takeIf { it in channels.names })
             }
         }
-        // 도어락 전달 대상은 Q6(DoorlockPort·워커 라우팅)에서 붙인다. 그 전까지 권한 이벤트는 처리 완료로만 표시한다
-        AggregateType.CREDENTIAL -> emptyList()
+        // 출입 권한은 도어락 게이트웨이 하나로 보낸다 (ADR 0013-8). 꺼져 있으면 대상 없음 (처리 완료로만 표시)
+        AggregateType.CREDENTIAL -> listOfNotNull(DoorlockApiPaths.DESTINATION.takeIf { doorlock.enabled })
     }
 
     private fun AggregateType.toResourceType() = when (this) {

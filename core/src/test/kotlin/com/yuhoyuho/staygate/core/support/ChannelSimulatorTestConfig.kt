@@ -75,7 +75,8 @@ class ChannelSimulatorTestConfig {
     }
 
     companion object {
-        private val EXCLUDED_AUTO_CONFIGURATIONS = listOf(
+        /** 도어락 시뮬레이터(DoorlockSimulatorTestConfig)도 같은 목록을 쓴다. */
+        val EXCLUDED_AUTO_CONFIGURATIONS = listOf(
             "org.springframework.boot.mongodb.autoconfigure.MongoAutoConfiguration",
             "org.springframework.boot.mongodb.autoconfigure.MongoReactiveAutoConfiguration",
             "org.springframework.boot.mongodb.autoconfigure.health.MongoHealthContributorAutoConfiguration",

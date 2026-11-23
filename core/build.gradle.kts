@@ -18,4 +18,5 @@ dependencies {
     testImplementation(project(":checker"))
     // 전달 테스트는 실제 시뮬레이터를 같은 JVM에 띄워 실제 HTTP로 검증한다 (ADR 0008-5)
     testImplementation(project(":channel-simulator"))
+    testImplementation(project(":doorlock-simulator"))
 }

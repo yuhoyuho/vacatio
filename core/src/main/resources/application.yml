@@ -33,6 +33,10 @@ staygate:
   # 운영자 API(/admin) 토큰 (ADR 0012-10). 개발용 기본값, 실험·배포는 환경변수로 덮는다
   admin:
     token: ${STAYGATE_ADMIN_TOKEN:dev-only-admin-token}
+  # 도어락 게이트웨이 (ADR 0013-8). 비밀키는 실험·운영에서 환경변수로 덮는다
+  doorlock:
+    base-url: ${STAYGATE_DOORLOCK_BASE_URL:http://localhost:8082}
+    secret: ${STAYGATE_DOORLOCK_SECRET:dev-only-doorlock-secret}
 
 management:
   endpoints:

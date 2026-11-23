@@ -1,6 +1,5 @@
 package com.yuhoyuho.staygate.core.delivery
 
-import com.yuhoyuho.staygate.core.channel.ChannelProperties
 import com.yuhoyuho.staygate.core.outbox.DeliveryStatus
 import com.yuhoyuho.staygate.core.outbox.OutboxDelivery
 import com.yuhoyuho.staygate.core.outbox.OutboxEvent
@@ -24,16 +23,16 @@ import java.util.concurrent.atomic.AtomicLong
 @Component
 class DeliveryGauges(
     private val mongoTemplate: MongoTemplate,
-    private val channels: ChannelProperties,
+    private val destinations: DeliveryDestinations,
     meterRegistry: MeterRegistry,
 ) {
     private val undispatched = AtomicLong()
-    private val pending = channels.names.associateWith { AtomicLong() }
-    private val dlq = channels.names.associateWith { AtomicLong() }
+    private val pending = destinations.names.associateWith { AtomicLong() }
+    private val dlq = destinations.names.associateWith { AtomicLong() }
 
     init {
         meterRegistry.gauge("staygate.outbox.undispatched", undispatched) { it.get().toDouble() }
-        channels.names.forEach { ch ->
+        destinations.names.forEach { ch ->
             meterRegistry.gauge("staygate.delivery.pending", listOf(Tag.of("destination", ch)), pending.getValue(ch)) { it.get().toDouble() }
             meterRegistry.gauge("staygate.delivery.dlq", listOf(Tag.of("destination", ch)), dlq.getValue(ch)) { it.get().toDouble() }
         }
@@ -53,7 +52,7 @@ class DeliveryGauges(
             val id = doc.get("_id", Document::class.java)
             Triple(id.getString("destination"), id.getString("status"), (doc.get("n") as Number).toLong())
         }
-        channels.names.forEach { ch ->
+        destinations.names.forEach { ch ->
             pending.getValue(ch).set(counts.filter { it.first == ch && it.second != DeliveryStatus.DLQ.name }.sumOf { it.third })
             dlq.getValue(ch).set(counts.filter { it.first == ch && it.second == DeliveryStatus.DLQ.name }.sumOf { it.third })
         }

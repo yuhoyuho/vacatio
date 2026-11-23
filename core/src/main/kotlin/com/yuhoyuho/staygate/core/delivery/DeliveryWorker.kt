@@ -4,6 +4,11 @@ import com.yuhoyuho.staygate.contracts.CommandIds
 import com.yuhoyuho.staygate.contracts.channel.ApplyResult
 import com.yuhoyuho.staygate.contracts.channel.InventoryCommand
 import com.yuhoyuho.staygate.contracts.channel.ReservationStatusCommand
+import com.yuhoyuho.staygate.contracts.channel.ResourceType
+import com.yuhoyuho.staygate.contracts.doorlock.CredentialCommand
+import com.yuhoyuho.staygate.core.doorlock.CredentialConfirmations
+import com.yuhoyuho.staygate.core.doorlock.DoorlockPort
+import com.yuhoyuho.staygate.core.doorlock.DoorlockProperties
 import com.yuhoyuho.staygate.core.channel.ChannelPort
 import com.yuhoyuho.staygate.core.channel.ChannelProperties
 import com.yuhoyuho.staygate.core.channel.FailureKind
@@ -63,6 +68,10 @@ class DeliveryWorker(
     private val backoff: DeliveryBackoff,
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
+    private val destinations: DeliveryDestinations,
+    private val doorlockPort: DoorlockPort,
+    private val doorlock: DoorlockProperties,
+    private val confirmations: CredentialConfirmations,
     @Value("\${staygate.delivery.lease:30s}") private val lease: Duration,
     @Value("\${staygate.delivery.batch-size:64}") private val batchSize: Int,
     @Value("\${staygate.delivery.max-attempts:10}") private val maxAttempts: Int,
@@ -73,10 +82,12 @@ class DeliveryWorker(
         // ADR 0010-3: 배치 하나를 끝내기 전에 lease가 끝나면 다른 워커가 같은 작업을 다시 잡는다.
         // 최악의 배치 시간 = ⌈배치 / 송신 스레드⌉ × (연결 + 읽기 타임아웃). 여유를 두고 2배 이상이어야 한다
         val waves = (batchSize + threadsPerChannel - 1) / threadsPerChannel
-        val worstBatch = channels.connectTimeout.plus(channels.readTimeout).multipliedBy(waves.toLong())
+        // 도어락도 같은 워커로 보낸다 (ADR 0013-8) → 두 대상 중 느린 쪽 타임아웃으로 판정한다
+        val perRequest = maxOf(channels.connectTimeout.plus(channels.readTimeout), doorlock.connectTimeout.plus(doorlock.readTimeout))
+        val worstBatch = perRequest.multipliedBy(waves.toLong())
         require(lease >= worstBatch.multipliedBy(2)) {
-            "staygate.delivery.lease($lease)는 배치 최악 처리 시간($worstBatch = ⌈$batchSize/$threadsPerChannel⌉ × " +
-                "(${channels.connectTimeout} + ${channels.readTimeout}))의 2배 이상이어야 합니다"
+            "staygate.delivery.lease($lease)는 배치 최악 처리 시간($worstBatch = ⌈$batchSize/$threadsPerChannel⌉ × $perRequest " +
+                "(채널·도어락 중 큰 연결 + 읽기 타임아웃))의 2배 이상이어야 합니다"
         }
     }
 
@@ -91,7 +102,7 @@ class DeliveryWorker(
 
     /** 채널마다 runOnce를 그 채널의 드라이버 스레드에 넘긴다. 이미 돌고 있는 채널은 건너뛴다. */
     fun dispatchAll() {
-        channels.names.forEach { channel ->
+        destinations.names.forEach { channel ->
             val flag = running.computeIfAbsent(channel) { AtomicBoolean() }
             if (!flag.compareAndSet(false, true)) return@forEach
             try {
@@ -179,6 +190,11 @@ class DeliveryWorker(
             val failed = result.outcome as? Failed
             if (failed?.dlq == true) log.warn("전달 DLQ deliveryJobId={} {} {} attempts={} {}", job.deliveryJobId, destination, job.resourceKey, job.attempts + 1, failed.error)
         }
+        // 도어락 반영 확인 시각 (ADR 0013-9): 기록한 권한 결과만
+        val credentials = results.mapNotNull { it.outcome as? Confirmed }
+            .filter { it.job.resourceType == ResourceType.CREDENTIAL && it.job.deliveryJobId in recorded }
+            .associate { it.job.resourceKey to it.confirmedVersion }
+        if (credentials.isNotEmpty()) confirmations.record(credentials, now)
     }
 
     /**
@@ -246,13 +262,18 @@ class DeliveryWorker(
         is LatestState.Reservation -> latest.externalReservationId
             ?.let { port.sendReservation(destination, latest.reservationId, ReservationStatusCommand(commandId, it, latest.status, latest.version)) }
             ?: SendResult.Failed(FailureKind.CONTRACT_ERROR, "외부 예약 번호가 없는 예약은 채널에 보낼 수 없습니다")
+        is LatestState.Credential -> doorlockPort.send(
+            latest.credentialId,
+            CredentialCommand(commandId, latest.deviceId, latest.state, latest.validFrom.toString(), latest.validUntil.toString(), latest.version),
+        )
     }
 
     private fun recordPropagation(destination: String, since: Instant, now: Instant) {
         val timer = propagation.computeIfAbsent(destination) {
             // 판정 기준(PLAN 6절, 정상 시 p95 < 2초) 경계를 버킷에 넣어 2초 미만 비율을 정확히 센다 (기본 경계는 1.79·2.15초)
+            // 5분 경계: 도어락 진행성 판정 "상태 변경 후 5분 내 반영 비율" (PLAN 6절 Phase 4)
             Timer.builder("staygate.delivery.propagation").tag("destination", it).publishPercentileHistogram()
-                .serviceLevelObjectives(PROPAGATION_TARGET).register(meterRegistry)
+                .serviceLevelObjectives(PROPAGATION_TARGET, Duration.ofMinutes(5)).register(meterRegistry)
         }
         timer.record(Duration.between(since, now).coerceAtLeast(Duration.ZERO))
     }
