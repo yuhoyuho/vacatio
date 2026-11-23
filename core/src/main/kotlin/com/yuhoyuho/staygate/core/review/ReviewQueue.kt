@@ -101,27 +101,28 @@ class ReviewQueueService(
         return ReviewList(items.map { entry(it, byId[it.reservationId]) })
     }
 
-    fun accept(id: String): ReviewActionResult = act(id, "accept", ReviewType.MODEL_B_CONFLICT, ReviewResolution.ACCEPTED) { r, now ->
+    fun accept(id: String): ReviewActionResult = act(id, "accept", setOf(ReviewType.MODEL_B_CONFLICT), ReviewResolution.ACCEPTED) { r, now ->
         transitions.acceptWithin(r.reservationId, now)
     }
 
-    fun reject(id: String): ReviewActionResult = act(id, "reject", ReviewType.MODEL_B_CONFLICT, ReviewResolution.REJECTED) { r, now ->
+    fun reject(id: String): ReviewActionResult = act(id, "reject", setOf(ReviewType.MODEL_B_CONFLICT), ReviewResolution.REJECTED) { r, now ->
         transitions.moveWithin(r.reservationId, ReservationStatus.PENDING_REVIEW, ReservationStatus.REJECTING, now)
     }
 
-    fun acknowledge(id: String): ReviewActionResult = act(id, "acknowledge", ReviewType.PRICE_MISMATCH, ReviewResolution.ACKNOWLEDGED) { r, _ -> r }
+    /** 확인 처리: 항목만 닫고 예약은 그대로. 가격 불일치, 배정 실패·회수 미확인(현장 조치 완료, ADR 0013-10·11). */
+    fun acknowledge(id: String): ReviewActionResult = act(id, "acknowledge", ACKNOWLEDGEABLE, ReviewResolution.ACKNOWLEDGED) { r, _ -> r }
 
     private fun act(
         id: String,
         action: String,
-        requiredType: ReviewType,
+        allowedTypes: Set<ReviewType>,
         resolution: ReviewResolution,
         change: (Reservation, Instant) -> Reservation?,
     ): ReviewActionResult = try {
         txRunner.run("review-$action") {
             val now = clock.nowMillis()
             val item = reviews.find(id) ?: throw StayGateException(ErrorCode.REVIEW_NOT_FOUND, "리뷰 항목이 없습니다 id=$id")
-            if (item.type != requiredType) throw StayGateException(ErrorCode.REVIEW_TYPE_MISMATCH, "${item.type} 항목은 $action 할 수 없습니다 id=$id")
+            if (item.type !in allowedTypes) throw StayGateException(ErrorCode.REVIEW_TYPE_MISMATCH, "${item.type} 항목은 $action 할 수 없습니다 id=$id")
             val resolved = reviews.resolve(id, resolution, now) ?: throw alreadyResolved(id)
             val reservation = reservations.find(item.reservationId)
                 ?: throw StayGateException(ErrorCode.RESERVATION_NOT_FOUND, "예약이 없습니다 reservationId=${item.reservationId}")
@@ -131,7 +132,7 @@ class ReviewQueueService(
             ReviewActionResult(entry(resolved, changed), ReservationSummary.of(changed))
         }.also {
             outcome(action, "ok")
-            meterRegistry.counter("staygate.review.resolved", "type", requiredType.name, "resolution", resolution.name).increment()
+            meterRegistry.counter("staygate.review.resolved", "type", it.item.type.name, "resolution", resolution.name).increment()
             log.info("리뷰 처리 action={} id={} reservationId={} 결과={}", action, id, it.reservation.reservationId, it.reservation.status)
         }
     } catch (e: StayGateException) {
@@ -151,6 +152,7 @@ class ReviewQueueService(
 
     private companion object {
         const val MAX_LIMIT = 500
+        val ACKNOWLEDGEABLE = setOf(ReviewType.PRICE_MISMATCH, ReviewType.ROOM_ASSIGNMENT_FAILED, ReviewType.DOORLOCK_REVOKE_UNCONFIRMED)
         val log = LoggerFactory.getLogger(ReviewQueueService::class.java)
     }
 }

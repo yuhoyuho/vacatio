@@ -11,8 +11,8 @@
 | Q4 | 권한 발급·회수, 체크인·체크아웃, ASSIGNED 취소 | DONE | 9253fb3 | 6 + 경합 20/20 (양쪽 순서 10/10), 384 tests |
 | Q5 | 도어락 시뮬레이터 | DONE | 33962d2 | 시뮬레이터 13 (구현 전 11건 실패) |
 | Q6 | 도어락 전달 (워커 재사용) | DONE | 51316bb | CredentialDeliveryTest 3 (v1 지연 → v2 → v1 STALE, 되살아난 권한 0), 398 tests |
-| Q7 | 도어락 대사 1분 | DONE | (이 커밋) | DoorlockReconcilerTest 4 (상태 유실·전면 장애→DLQ→수렴·unknown·범위), 402 tests |
-| Q8 | 회수 경보 2분·수동 큐 15분 | TODO | | |
+| Q7 | 도어락 대사 1분 | DONE | a4e55d6 | DoorlockReconcilerTest 4 (상태 유실·전면 장애→DLQ→수렴·unknown·범위), 402 tests |
+| Q8 | 회수 경보 2분·수동 큐 15분 | DONE | (이 커밋) | RevocationMonitorTest 4, 406 tests |
 | Q9 | 검사기 DoorlockChecks | TODO | | |
 | Q10 | 지표·Grafana | TODO | | |
 | Q11 | 실험 doorlock·doorlock-outage, CI, 리포트 05 | TODO | | |
@@ -20,7 +20,7 @@
 | 마감 | 코드 리뷰·반복 테스트·PR | TODO | | |
 
 ## 현재 작업
-Q8 회수 경보·수동 큐
+Q9 검사기
 
 ## 다음 작업
-Q8 회수 경보·수동 큐
+Q9 검사기
