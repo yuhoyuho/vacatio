@@ -1,8 +1,8 @@
 # StayGate
 
-여러 OTA 채널에 같은 객실 재고를 팔 때 **재고·예약 상태가 어긋나지 않게 지키는 정합성 엔진**이다. 현재 범위는 예약·재고(Phase 1)부터 채널 연동(Phase 2), 운영자 처리·채널 선확정 모델(Phase 3)까지이며, 이것이 지원 가능 MVP다.
+여러 OTA 채널에 같은 객실 재고를 팔 때 **재고·예약 상태가 어긋나지 않게 지키는 정합성 엔진**이다. 범위는 예약·재고(Phase 1), 채널 연동(Phase 2), 운영자 처리·채널 선확정 모델(Phase 3, 지원 가능 MVP), 객실 배정·도어락 출입 권한(Phase 4)이다.
 
-> 모든 채널 계약은 가상(`contracts` 모듈)이며 실제 업체 API를 재현하지 않는다. 채널 8개와 장애는 `channel-simulator`가 흉내 낸다.
+> 모든 연동 계약은 가상(`contracts` 모듈)이며 실제 업체 API를 재현하지 않는다. 채널 8개와 장애는 `channel-simulator`가, 도어락 게이트웨이와 장애는 `doorlock-simulator`가 흉내 낸다.
 
 ## 무엇을 보장하나
 
@@ -18,17 +18,31 @@
 - 같은 요청·같은 이벤트를 여러 번 받아도 한 번만 반영된다 (영속 멱등 기록, 생성 키, `inbound_events`)
 - 늦게 도착한 오래된 상태는 새 상태를 덮지 않는다 (리소스 버전, 외부 예약 버전. 취소 v2 → 생성 v1이면 예약 0)
 - 채널 전달은 대상별로 분리되고 상태 기반이라, 한 채널 장애가 다른 채널을 막지 않고 장애가 끝나면 대사가 수렴시킨다
-- 판정은 앱 응답이 아니라 **독립 검사기**(`checker`)가 Mongo를 직접 읽어 한다 (초과 확정, 카운터, 원장 재생, 원장 대응, 외부 상태 일관성, 채널 수렴)
+- 판정은 앱 응답이 아니라 **독립 검사기**(`checker`)가 Mongo를 직접 읽어 한다 (초과 확정, 카운터, 원장 재생, 원장 대응, 외부 상태 일관성, 채널 수렴, 객실 배정·권한, 도어락 안전성·수렴)
+
+객실 배정과 출입 권한 (Phase 4, ADR 0013):
+
+| 성질 | 보장 / 측정 | 근거 |
+|---|---|---|
+| 같은 객실·같은 날짜 이중 배정 | **0** (RoomNight 고유 인덱스 + 검사기) | 리포트 05 |
+| 배정 실패 | 재고 total ≤ 객실 수이면 **0** (체크인 당일 체크인 순 그리디, 미래 선배정 없음). 전제가 깨지면 운영자 큐 | 리포트 05, `RoomAssignmentTest` |
+| 되살아난 권한 (회수 v2 뒤 늦게 온 발급 v1) | **0** (권한별 단조 버전 + 도어락 회수 묘비, 재활성화 경로 없음) | 리포트 05, `CredentialDeliveryTest` |
+| 유효기간 밖 권한 | **0** (체크인일 15:00 ~ 체크아웃일 11:00) | 리포트 05 |
+| 장애 중 반영 (실패 30%·타임아웃 5%) | 측정값: 5분 내 반영 100%, p95 10초 (1,000건, 고정 시드) | 리포트 05 |
+| 도어락 100% 장애 10분 → 해제 | 측정값: 최종 정합성 100%까지 73초 (목표 5분) | 리포트 05 |
+| 취소 후 회수 확인 | 2분 넘게 미확인이면 경보, 15분 넘으면 운영자 큐 (현장 조치) | `RevocationMonitorTest` |
+
+배정 보장의 전제: 미래 선배정 없음, 같은 타입 객실은 모두 동등, 고장·판매 중지 객실 없음, 숙박 중 객실 이동 없음, 재고 total ≤ 객실 수.
 
 ## 구성
 
 | 모듈 | 역할 | 포트 |
 |---|---|---|
-| `core` | 견적·예약·재고·Outbox·채널 전달 워커·대사·모델 B 수신·리뷰 큐·운영자 API | 8080 (로컬 실험은 18080) |
+| `core` | 견적·예약·재고·Outbox·전달 워커(채널·도어락)·대사·모델 B 수신·리뷰 큐·객실 배정·출입 권한·운영자 API | 8080 (로컬 실험은 18080) |
 | `channel-simulator` | 가짜 OTA 8개: 수신 계약, 장애 주입, 채널 역할 예약(모델 A HOLD / 모델 B 선확정 웹훅) | 8081 |
 | `contracts` | core와 시뮬레이터가 공유하는 가상 연동 계약 (Spring 의존성 없음) | - |
 | `checker` | 독립 정합성 검사기 (종료 코드 0 위반 없음 / 1 위반 / 2 판정 불가) | - |
-| `doorlock-simulator` | 도어락 게이트웨이 (Phase 4 예정) | 8082 |
+| `doorlock-simulator` | 가짜 도어락 게이트웨이: 권한 버전·회수 묘비, HMAC 검증, 출입 판정, 장애 주입(실패·타임아웃·지연 적용·전면 장애) | 8082 |
 
 스택: Kotlin 2.3 · JDK 21 · Spring Boot 4.1 (MVC) · MongoDB 7.0 단일 노드 replica set · Redis · Micrometer/Prometheus/Grafana · Testcontainers · k6
 
@@ -42,6 +56,9 @@
              디스패처(fan-out) → 대상별 전달 작업 → 채널별 워커(상태 기반 전송, commandId)
                                                                  │
                                           30초 대사(채널 노출 재고 ↔ core) → 다시 열기
+
+체크인 당일 00:05~ 배정 워커 → 예약 ASSIGNED + RoomNight + 권한 v1(Outbox CREDENTIAL) → 도어락 전달 작업 → 도어락
+취소·체크아웃 → 권한 v2 REVOKED → 같은 경로      1분 도어락 대사 · 30초 회수 확인 감시(2분 경보 / 15분 운영자 큐)
 ```
 
 ## 실행
@@ -62,6 +79,8 @@ scripts/check.sh                                   # 독립 검사기
 scripts/experiment-phase2.sh faults        # 모델 A, PLAN 장애 비율
 scripts/experiment-phase2.sh modelb        # 모델 B (airbnb·booking), 웹훅 지연·중복·순서 역전·응답 유실
 VUS=10 DURATION=1m scripts/experiment-phase2.sh modelb   # CI 축소판
+scripts/experiment-doorlock.sh doorlock        # 예약 1,000건 생명주기 + 도어락 실패 30%·타임아웃 5%·지연 적용 5%
+scripts/experiment-doorlock.sh doorlock-outage # 도어락 100% 장애 10분 → 해제 후 수렴 (결과 build/experiments/doorlock/)
 ```
 
 > 로컬 판정용 빌드는 `./gradlew cleanTest build --no-build-cache`로 한다. 빌드 캐시가 켜져 있어 Docker 없이 돈 결과(skip)가 되살아날 수 있다.
@@ -75,7 +94,9 @@ VUS=10 DURATION=1m scripts/experiment-phase2.sh modelb   # CI 축소판
 | 채널 (모델 B) | `POST /channel-api/{ch}/reservation-events` | 항상 200 `{result: APPLIED·STALE·DUPLICATE, reservationId, status}` (재고 부족도 200) |
 | 운영자 | `GET /admin/review-queue`, `POST /admin/review-queue/{id}/accept·reject·acknowledge` | `X-Admin-Token` (`STAYGATE_ADMIN_TOKEN`) |
 | 운영자 | `GET /admin/deliveries?status=FAILED·DLQ`, `POST /admin/deliveries/{id}/retry` | 재처리는 작업을 다시 열기만 한다 (전송은 워커) |
-| 운영자 | `GET /admin/reservations/{id}/timeline`, `GET·POST /admin/reconciliation-runs` | 타임라인은 Outbox·원장·전달·받은 이벤트·외부 상태·리뷰 항목을 모은다 |
+| 운영자 | `GET /admin/reservations/{id}/timeline`, `GET·POST /admin/reconciliation-runs[?target=doorlock]` | 타임라인은 Outbox·원장·전달·받은 이벤트·외부 상태·리뷰 항목을 모은다 |
+| 운영자 (프런트) | `POST /admin/reservations/{id}/check-in·check-out` | 체크아웃이 권한을 회수한다. 숙박 중(CHECKED_IN) 취소는 409 |
+| core → 도어락 | `PUT /doorlock/credentials/{credentialId}` | HMAC `X-Doorlock-Signature`, 같거나 낮은 버전은 STALE |
 
 ## 증거 (실험 리포트)
 
@@ -84,7 +105,8 @@ VUS=10 DURATION=1m scripts/experiment-phase2.sh modelb   # CI 축소판
 | [01 Phase 1 동시성](docs/experiments/01-phase1-concurrency.md) | 재고 10에 1,000건 동시, 겹치는 1~3박, 확정·만료 경합, 같은 키 동시 | 중앙 승인 모델(A)에서 재고 10·1,000건 동시: 안전성 확정 3~7(≤ 10), 전량 판매 매회 정확히 10, 같은 키 50건 예약 1, 검사기 위반 0 (20회 반복) |
 | [02 채널 모델 A](docs/experiments/02-channel-model-a.md) | 장애 주입 중 정합성·수렴·채널 격리·프로세스 강제 종료 | faults 50 VU 10분: 중앙 승인 모델(A)에서 초과 확정 0, 수렴 4초, 중복 적용 0 |
 | [03 U0 전파 지연 미달](docs/experiments/03-u0-propagation-failure.md) | 정상 50 VU 전파 p95 < 2초 목표 | **로컬 단일 PC에서 미달** (2초 안 89~93%, 필요 95%). 다중 인스턴스 재측정 예정 (ADR 0011) |
-| [04 채널 모델 B](docs/experiments/04-model-b.md) | 웹훅 지연으로 초과 판매 재현, 탐지·보류·운영자 처리 | 50 VU 3분: 외부 판매 531 = 기록 531, 미탐지 0, 확보 실패 303건 전부 PENDING_REVIEW, 중앙 재고 초과 0, 수렴 26초. 순서 역전 50% 변형에서 예약 부활 0 |
+| [04 채널 모델 B](docs/experiments/04-model-b.md) | 웹훅 지연으로 초과 판매 재현, 탐지·보류·운영자 처리 | 50 VU 3분: 외부 판매 531 = 기록 531, 미탐지 0, 확보 실패 303건 전부 PENDING_REVIEW, 중앙 재고 초과 0, 수렴 26초. 순서 역전 50% 변형에서 예약 부활 0 (7절 정정: external-state는 Phase 4에서 고친 CLI로 재확인) |
+| [05 객실 배정·도어락](docs/experiments/05-doorlock.md) | 예약 1,000건 생명주기, 도어락 장애 지속 / 전면 장애 10분 | 안전성(되살아난 권한·배정 충돌·유효기간 밖 권한) 모든 표본 0. 장애 지속 중 5분 내 반영 100%·p95 10초, 전면 장애 해제 후 73초에 수렴 |
 
 ## 한계 (정직하게)
 
@@ -92,10 +114,12 @@ VUS=10 DURATION=1m scripts/experiment-phase2.sh modelb   # CI 축소판
 - **모델 B:** 초과 판매 자체는 막지 못한다. 순서 역전 방지는 채널이 외부 예약마다 단조 증가 버전을 준다는 전제 위에 있다. 숙박 내용 변경은 지원하지 않는다 (422).
 - **운영자 인증:** 정적 토큰 하나다. 권한 체계는 범위 밖이다.
 - **타임라인:** 새 이력 컬렉션 없이 Outbox·받은 이벤트를 모은다. 받은 이벤트는 TTL 7일이 지나면 타임라인에서 빠진다.
-- **채널 시뮬레이터:** 실제 OTA가 아니다. 시뮬레이터 상태는 메모리에만 있고, 재시작은 "채널이 상태를 잃는" 장애로 쓴다.
-- **범위 밖 (이후 Phase):** 객실 배정·도어락(4), 동적 가격·Batch(5), 채널 어댑터 유형 2·3(7). `ASSIGNED` 예약의 외부 취소는 Phase 4에서 붙인다.
+- **채널·도어락 시뮬레이터:** 실제 OTA·도어락이 아니다. 상태는 메모리에만 있고, 재시작은 "상태를 잃는" 장애로 쓴다.
+- **도어락:** "늦은 명령 거절"은 도어락이 권한별 버전과 회수 묘비를 유지한다는 가상 계약 위에 있다. 상태 유실 뒤 도착한 늦은 명령은 막지 못하고 대사가 다시 회수한다. 장애 중에는 회수가 확인될 때까지 출입할 수 있는 창이 생긴다 (경보·운영자 큐로 관리, 유효기간이 끝나면 도어락이 만료).
+- **객실:** 객실 변경·업그레이드, 숙박 중 이동, 조기 체크아웃 정산은 범위 밖이다. 숙박 중(CHECKED_IN) 예약의 외부 취소는 외부 상태로만 남고 검사기가 운영자 확인 대상으로 드러낸다.
+- **범위 밖 (이후 Phase):** 동적 가격·Batch(5), 채널 어댑터 유형 2·3(7).
 
 ## 설계 기록
 
 - 기획 기준: [`docs/PLAN.md`](docs/PLAN.md) (v3.1). 이후 변경은 ADR로만 남긴다.
-- ADR: [`docs/adr/`](docs/adr/) — 0001 재고 원천은 Mongo · 0002 채널 확정 모델 A/B · 0003 상태 기반 Outbox 전달 · 0004 시뮬레이터 별도 프로세스 · 0005 검사기 모듈 · 0006 Mongo 7.0 · 0007 Phase 1 세부 · 0008 Phase 2 세부 · 0009·0010·0011 전파 지연 · 0012 Phase 3 모델 B·운영자 API
+- ADR: [`docs/adr/`](docs/adr/) — 0001 재고 원천은 Mongo · 0002 채널 확정 모델 A/B · 0003 상태 기반 Outbox 전달 · 0004 시뮬레이터 별도 프로세스 · 0005 검사기 모듈 · 0006 Mongo 7.0 · 0007 Phase 1 세부 · 0008 Phase 2 세부 · 0009·0010·0011 전파 지연 · 0012 Phase 3 모델 B·운영자 API · 0013 Phase 4 객실 배정·도어락 권한
