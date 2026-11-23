@@ -1,6 +1,9 @@
 package com.yuhoyuho.staygate.core.support
 
+import com.yuhoyuho.staygate.contracts.ChannelSignature
+import com.yuhoyuho.staygate.contracts.doorlock.DoorlockApiPaths
 import com.yuhoyuho.staygate.doorlocksim.DoorlockSimulatorApplication
+import java.time.Instant
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.boot.web.server.context.WebServerApplicationContext
@@ -59,6 +62,18 @@ class DoorlockSimulator(val context: ConfigurableApplicationContext) : AutoClose
     /** 장애 없이 읽는 실제 권한 상태 (credentialId → 항목). */
     fun credentials(): Map<String, JsonNode> =
         json.readTree(send("GET", "/admin/credentials").body()).associateBy { it.get("credentialId").asString() }
+
+    /** core를 거치지 않고 도어락에 직접 서명된 명령을 넣는다 (도어락에만 있는 권한을 만들 때). */
+    fun putDirect(credentialId: String, body: String): HttpResponse<String> {
+        val path = DoorlockApiPaths.credential(credentialId)
+        val request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+            .timeout(Duration.ofSeconds(30))
+            .header("Content-Type", "application/json")
+            .header(DoorlockApiPaths.SIGNATURE_HEADER, ChannelSignature.sign("dev-only-doorlock-secret", "PUT", path, body, Instant.now().epochSecond))
+            .PUT(HttpRequest.BodyPublishers.ofString(body))
+            .build()
+        return http.send(request, HttpResponse.BodyHandlers.ofString())
+    }
 
     fun access(deviceId: String, credentialId: String, at: String): JsonNode =
         json.readTree(send("POST", "/doorlock/devices/$deviceId/access", """{"credentialId":"$credentialId","at":"$at"}""").body())

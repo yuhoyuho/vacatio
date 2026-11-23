@@ -54,6 +54,8 @@ data class ChannelResult(
     val corrupt: Int,
     val reopened: Int,
     val error: String? = null,
+    /** 도어락 대사만: 도어락에만 있는 활성 권한 (core가 모르는 권한, 보고만 한다. ADR 0013) */
+    val unknown: Int = 0,
 )
 
 @Document(ReconciliationRun.COLLECTION)
@@ -182,11 +184,15 @@ class ChannelReconciler(
 /** 실험·테스트용 최소 운영 API (전체 운영자 API는 Phase 3, PLAN 5.8). */
 @RestController
 @RequestMapping("/admin/reconciliation-runs")
-class ReconciliationController(private val reconciler: ChannelReconciler) {
+class ReconciliationController(private val reconciler: ChannelReconciler, private val doorlock: DoorlockReconciler) {
 
+    /** [target]: channels(기본) 또는 doorlock (ADR 0013). */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    fun run(): ReconciliationRun = reconciler.runOnce(ReconciliationTrigger.MANUAL)
+    fun run(@RequestParam(defaultValue = "channels") target: String): ReconciliationRun = when (target) {
+        "doorlock" -> doorlock.runOnce(ReconciliationTrigger.MANUAL)
+        else -> reconciler.runOnce(ReconciliationTrigger.MANUAL)
+    }
 
     @GetMapping
     fun recent(@RequestParam(defaultValue = "20") limit: Int): List<ReconciliationRun> = reconciler.recent(limit.coerceIn(1, 200))
