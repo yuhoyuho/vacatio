@@ -156,7 +156,18 @@ class DeliveryWorker(
     private fun record(destination: String, results: List<Result>) {
         if (results.isEmpty()) return
         val now = clock.nowMillis()
-        val recorded = timed(stage("staygate.delivery.store", destination, "record")) { store.recordAll(results.map { it.outcome }, now) }
+        val recorded = try {
+            timed(stage("staygate.delivery.store", destination, "record")) { recordWithRetry(results.map { it.outcome }, now) }
+        } catch (e: RuntimeException) {
+            // 결과를 끝내 기록하지 못했다 → lease(30초)를 기다리지 않게 잡은 작업을 바로 돌려놓는다 (Phase 3 리뷰 이월, 구현 명세 Q2).
+            // 다음 회차가 같은 버전·같은 commandId로 다시 보내고 수신 측은 저장된 결과를 돌려준다 (중복 적용 없음)
+            val released = runCatching { store.release(results.map { it.outcome.job }, clock.nowMillis()) }
+                .onFailure { log.error("전달 작업 반환도 실패, lease 만료를 기다린다 destination={}", destination, it) }
+                .getOrDefault(0)
+            count(destination, "record_failed")
+            log.error("전달 결과 기록 실패 destination={} jobs={} released={}", destination, results.size, released, e)
+            return
+        }
         results.forEach { result ->
             val job = result.outcome.job
             if (job.deliveryJobId !in recorded) {
@@ -167,6 +178,24 @@ class DeliveryWorker(
             count(destination, result.label)
             val failed = result.outcome as? Failed
             if (failed?.dlq == true) log.warn("전달 DLQ deliveryJobId={} {} {} attempts={} {}", job.deliveryJobId, destination, job.resourceKey, job.attempts + 1, failed.error)
+        }
+    }
+
+    /**
+     * 일시 오류(연결 끊김·primary 전환 등)면 기록을 다시 시도한다. 기록은 `_id + leaseToken` 조건이고 기록된 작업은 토큰을 지우므로
+     * 앞 시도가 일부 반영됐어도 다시 해서 두 번 반영되지 않는다 (반영된 작업은 completedLeaseToken으로 기록된 것으로 센다).
+     */
+    private fun recordWithRetry(outcomes: List<DeliveryOutcome>, now: Instant): Set<String> {
+        var attempt = 1
+        while (true) {
+            try {
+                return store.recordAll(outcomes, now)
+            } catch (e: RuntimeException) {
+                if (attempt >= RECORD_ATTEMPTS) throw e
+                log.warn("전달 결과 기록 일시 실패, 다시 시도 attempt={}", attempt, e)
+                Thread.sleep(RECORD_RETRY_DELAY.toMillis() * attempt)
+                attempt++
+            }
         }
     }
 
@@ -262,5 +291,7 @@ class DeliveryWorker(
         val log = LoggerFactory.getLogger(DeliveryWorker::class.java)
         val PROPAGATION_TARGET: Duration = Duration.ofSeconds(2)
         const val MAX_ROUNDS_PER_TICK = 50
+        const val RECORD_ATTEMPTS = 3
+        val RECORD_RETRY_DELAY: Duration = Duration.ofMillis(50)
     }
 }
