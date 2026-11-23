@@ -62,9 +62,14 @@ class ChannelConvergenceCheck(private val simulatorBaseUrl: String, val channels
  * 검사할 채널은 `STAYGATE_CHANNELS`로 줄일 수 있다.
  */
 internal fun checksFor(env: Map<String, String>): List<Check> =
-    phase1Checks + listOfNotNull(
+    // 기본 목록은 registeredChecks(= consistencyChecks)다. Phase 3까지는 phase1Checks만 넣어 CLI가 external-state를 돌리지 않았다 (Phase 4에서 발견)
+    registeredChecks + listOfNotNull(
         env["STAYGATE_CHANNEL_SIM_URL"]?.takeIf { it.isNotBlank() }?.let { ChannelConvergenceCheck(it.trimEnd('/'), channelsFrom(env)) },
-    )
+    ) + doorlockSimulatorChecks(env)
+
+/** `STAYGATE_DOORLOCK_SIM_URL`이 있으면 도어락 안전성·수렴 검사를 더한다 (ADR 0013). */
+private fun doorlockSimulatorChecks(env: Map<String, String>): List<Check> =
+    env["STAYGATE_DOORLOCK_SIM_URL"]?.takeIf { it.isNotBlank() }?.trimEnd('/')?.let { listOf(DoorlockSafetyCheck(it), DoorlockConvergenceCheck(it)) }.orEmpty()
 
 /** `STAYGATE_CHANNELS`(쉼표 구분): core의 `staygate.channels.names`를 일부만 쓸 때 같은 목록을 준다. 없으면 8개 전부. */
 private fun channelsFrom(env: Map<String, String>): List<String> =

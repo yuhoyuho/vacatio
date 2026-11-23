@@ -5,6 +5,11 @@ import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.common.tx.TxRunner
+import com.yuhoyuho.staygate.core.credential.CredentialService
+import com.yuhoyuho.staygate.core.review.ReviewItemStore
+import com.yuhoyuho.staygate.core.review.ReviewResolution
+import com.yuhoyuho.staygate.core.review.ReviewType
+import com.yuhoyuho.staygate.core.room.RoomStore
 import com.yuhoyuho.staygate.core.inventory.InventoryOperations
 import com.yuhoyuho.staygate.core.inventory.LedgerTransition
 import com.yuhoyuho.staygate.core.inventory.StayDates
@@ -61,6 +66,9 @@ class TransitionService(
     private val reservations: ReservationStore,
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
+    private val rooms: RoomStore,
+    private val credentials: CredentialService,
+    private val reviews: ReviewItemStore,
 ) {
 
     /** `status == HOLD && expiresAt > now`일 때만 CONFIRMED. 이미 CONFIRMED면 현재 상태 그대로(no-op). */
@@ -95,20 +103,53 @@ class TransitionService(
     }
 
     /**
-     * 호출자의 트랜잭션 안에서 HOLD·CONFIRMED → CANCELLED + 재고 반환 (모델 B 외부 취소도 이것을 쓴다).
+     * 호출자의 트랜잭션 안에서 HOLD·CONFIRMED·ASSIGNED → CANCELLED + 재고 반환 (모델 B 외부 취소도 이것을 쓴다).
+     * ASSIGNED면 객실 점유(RoomNight)를 지우고 활성 권한을 회수한다 (ADR 0013-6·13). 숙박 중(CHECKED_IN)은 취소할 수 없다.
      * 조건이 맞지 않으면 null이고 아무것도 바꾸지 않는다.
      */
     fun cancelWithin(reservationId: String, now: Instant): Reservation? {
-        // ASSIGNED 취소(객실 배정 해제 포함)는 Phase 4에서 붙인다
-        val before = transition(reservationId, setOf(ReservationStatus.HOLD, ReservationStatus.CONFIRMED), ReservationStatus.CANCELLED, now)
-            ?: return null
+        val before = transition(
+            reservationId, setOf(ReservationStatus.HOLD, ReservationStatus.CONFIRMED, ReservationStatus.ASSIGNED), ReservationStatus.CANCELLED, now,
+        ) ?: return null
         before.nightDates().forEach { night ->
             when (before.status) {
                 ReservationStatus.HOLD -> inventory.releaseHeld(before.roomTypeId, night, reservationId, LedgerTransition.CANCEL, now)
                 else -> inventory.releaseConfirmed(before.roomTypeId, night, reservationId, now)
             }
         }
+        if (before.status == ReservationStatus.ASSIGNED) {
+            rooms.release(reservationId)
+            credentials.revokeWithin(reservationId, now)
+        }
+        // 배정 실패로 열려 있던 운영자 항목은 처리할 것이 없어진다 (코드 리뷰). 모델 B 외부 취소는 ModelBService가 모든 종류를 닫는다
+        reviews.resolveOpen(reservationId, ReviewType.ROOM_ASSIGNMENT_FAILED, ReviewResolution.RESERVATION_ENDED, now)
         return after(before, ReservationStatus.CANCELLED, now)
+    }
+
+    /** 프런트 체크인: ASSIGNED → CHECKED_IN (ADR 0013-12). 권한은 바꾸지 않는다. 이미 CHECKED_IN이면 그대로. */
+    fun checkIn(reservationId: String, now: Instant = clock.nowMillis()): ReservationResponse = txRunner.run("check-in") {
+        val before = transition(reservationId, setOf(ReservationStatus.ASSIGNED), ReservationStatus.CHECKED_IN, now, fields = mapOf("checkedInAt" to now))
+        if (before == null) {
+            val current = existing(reservationId)
+            if (current.status == ReservationStatus.CHECKED_IN) return@run ReservationResponse.of(current)
+            throw invalid(current, ReservationStatus.CHECKED_IN)
+        }
+        ReservationResponse.of(after(before.copy(checkedInAt = now), ReservationStatus.CHECKED_IN, now))
+    }
+
+    /**
+     * 프런트 체크아웃: CHECKED_IN → CHECKED_OUT + 활성 권한 회수 (ADR 0013-6). 재고·RoomNight는 그대로 둔다 (ADR 0007-9, 0013-13).
+     * 이미 CHECKED_OUT이면 그대로.
+     */
+    fun checkOut(reservationId: String, now: Instant = clock.nowMillis()): ReservationResponse = txRunner.run("check-out") {
+        val before = transition(reservationId, setOf(ReservationStatus.CHECKED_IN), ReservationStatus.CHECKED_OUT, now, fields = mapOf("checkedOutAt" to now))
+        if (before == null) {
+            val current = existing(reservationId)
+            if (current.status == ReservationStatus.CHECKED_OUT) return@run ReservationResponse.of(current)
+            throw invalid(current, ReservationStatus.CHECKED_OUT)
+        }
+        credentials.revokeWithin(reservationId, now)
+        ReservationResponse.of(after(before.copy(checkedOutAt = now), ReservationStatus.CHECKED_OUT, now))
     }
 
     /**
@@ -135,6 +176,18 @@ class TransitionService(
         return after(before, ReservationStatus.CONFIRMED, now)
     }
 
+    /**
+     * 호출자의 트랜잭션 안에서 CONFIRMED → ASSIGNED (객실 배정, ADR 0013-3). 재고·원장은 바뀌지 않는다 (PLAN 7절).
+     * [nights]는 RoomNight를 만든 숙박일(배정 시점에 남은 날짜)이다. 조건이 맞지 않으면 null.
+     */
+    fun assignWithin(reservationId: String, roomId: String, nights: List<String>, now: Instant): Reservation? {
+        val before = transition(
+            reservationId, setOf(ReservationStatus.CONFIRMED), ReservationStatus.ASSIGNED, now,
+            fields = mapOf("roomId" to roomId, "assignedNights" to nights, "assignedAt" to now),
+        ) ?: return null
+        return after(before.copy(roomId = roomId, assignedNights = nights, assignedAt = now), ReservationStatus.ASSIGNED, now)
+    }
+
     /** `status == HOLD && expiresAt <= now`일 때만 EXPIRED. 만료 워커가 건마다 부른다. 이미 다른 전이가 이겼으면 false. */
     fun expire(reservationId: String, now: Instant = clock.nowMillis()): Boolean = txRunner.run("expire") {
         val before = transition(reservationId, setOf(ReservationStatus.HOLD), ReservationStatus.EXPIRED, now, Criteria.where("expiresAt").lte(now))
@@ -154,12 +207,15 @@ class TransitionService(
         to: ReservationStatus,
         now: Instant,
         extra: Criteria? = null,
+        fields: Map<String, Any?> = emptyMap(),
     ): Reservation? {
         check(from.all { ReservationTransitions.allowed(it, to) }) { "허용표에 없는 전이 $from → $to" }
         val condition = Criteria.where("_id").`is`(reservationId).and("status").`in`(from)
+        val update = Update().set("status", to).set("updatedAt", now).inc("version", 1)
+        fields.forEach { (name, value) -> update.set(name, value) }
         return mongoTemplate.findAndModify(
             Query(if (extra == null) condition else condition.andOperator(extra)),
-            Update().set("status", to).set("updatedAt", now).inc("version", 1),
+            update,
             FindAndModifyOptions.options().returnNew(false),
             Reservation::class.java,
         )

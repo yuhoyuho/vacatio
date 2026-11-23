@@ -4,6 +4,11 @@ import com.yuhoyuho.staygate.contracts.CommandIds
 import com.yuhoyuho.staygate.contracts.channel.ApplyResult
 import com.yuhoyuho.staygate.contracts.channel.InventoryCommand
 import com.yuhoyuho.staygate.contracts.channel.ReservationStatusCommand
+import com.yuhoyuho.staygate.contracts.channel.ResourceType
+import com.yuhoyuho.staygate.contracts.doorlock.CredentialCommand
+import com.yuhoyuho.staygate.core.doorlock.CredentialConfirmations
+import com.yuhoyuho.staygate.core.doorlock.DoorlockPort
+import com.yuhoyuho.staygate.core.doorlock.DoorlockProperties
 import com.yuhoyuho.staygate.core.channel.ChannelPort
 import com.yuhoyuho.staygate.core.channel.ChannelProperties
 import com.yuhoyuho.staygate.core.channel.FailureKind
@@ -63,6 +68,10 @@ class DeliveryWorker(
     private val backoff: DeliveryBackoff,
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
+    private val destinations: DeliveryDestinations,
+    private val doorlockPort: DoorlockPort,
+    private val doorlock: DoorlockProperties,
+    private val confirmations: CredentialConfirmations,
     @Value("\${staygate.delivery.lease:30s}") private val lease: Duration,
     @Value("\${staygate.delivery.batch-size:64}") private val batchSize: Int,
     @Value("\${staygate.delivery.max-attempts:10}") private val maxAttempts: Int,
@@ -73,10 +82,12 @@ class DeliveryWorker(
         // ADR 0010-3: 배치 하나를 끝내기 전에 lease가 끝나면 다른 워커가 같은 작업을 다시 잡는다.
         // 최악의 배치 시간 = ⌈배치 / 송신 스레드⌉ × (연결 + 읽기 타임아웃). 여유를 두고 2배 이상이어야 한다
         val waves = (batchSize + threadsPerChannel - 1) / threadsPerChannel
-        val worstBatch = channels.connectTimeout.plus(channels.readTimeout).multipliedBy(waves.toLong())
+        // 도어락도 같은 워커로 보낸다 (ADR 0013-8) → 두 대상 중 느린 쪽 타임아웃으로 판정한다
+        val perRequest = maxOf(channels.connectTimeout.plus(channels.readTimeout), doorlock.connectTimeout.plus(doorlock.readTimeout))
+        val worstBatch = perRequest.multipliedBy(waves.toLong())
         require(lease >= worstBatch.multipliedBy(2)) {
-            "staygate.delivery.lease($lease)는 배치 최악 처리 시간($worstBatch = ⌈$batchSize/$threadsPerChannel⌉ × " +
-                "(${channels.connectTimeout} + ${channels.readTimeout}))의 2배 이상이어야 합니다"
+            "staygate.delivery.lease($lease)는 배치 최악 처리 시간($worstBatch = ⌈$batchSize/$threadsPerChannel⌉ × $perRequest " +
+                "(채널·도어락 중 큰 연결 + 읽기 타임아웃))의 2배 이상이어야 합니다"
         }
     }
 
@@ -91,7 +102,7 @@ class DeliveryWorker(
 
     /** 채널마다 runOnce를 그 채널의 드라이버 스레드에 넘긴다. 이미 돌고 있는 채널은 건너뛴다. */
     fun dispatchAll() {
-        channels.names.forEach { channel ->
+        destinations.names.forEach { channel ->
             val flag = running.computeIfAbsent(channel) { AtomicBoolean() }
             if (!flag.compareAndSet(false, true)) return@forEach
             try {
@@ -156,7 +167,19 @@ class DeliveryWorker(
     private fun record(destination: String, results: List<Result>) {
         if (results.isEmpty()) return
         val now = clock.nowMillis()
-        val recorded = timed(stage("staygate.delivery.store", destination, "record")) { store.recordAll(results.map { it.outcome }, now) }
+        val recorded = try {
+            timed(stage("staygate.delivery.store", destination, "record")) { recordWithRetry(results.map { it.outcome }, now) }
+        } catch (e: RuntimeException) {
+            // 결과를 끝내 기록하지 못했다 → lease(30초)를 기다리지 않게 잡은 작업을 바로 돌려놓는다 (Phase 3 리뷰 이월, 구현 명세 Q2).
+            // 다음 회차가 같은 버전·같은 commandId로 다시 보내고 수신 측은 저장된 결과를 돌려준다 (중복 적용 없음)
+            // 반영이 확인된 작업만 바로 돌려놓는다. 실패 결과(백오프·DLQ 판정)는 바로 다시 열면 그 판정이 사라지므로 lease 만료에 맡긴다 (코드 리뷰)
+            val released = runCatching { store.release(results.filter { it.outcome is Confirmed }.map { it.outcome.job }, clock.nowMillis()) }
+                .onFailure { log.error("전달 작업 반환도 실패, lease 만료를 기다린다 destination={}", destination, it) }
+                .getOrDefault(0)
+            count(destination, "record_failed")
+            log.error("전달 결과 기록 실패 destination={} jobs={} released={}", destination, results.size, released, e)
+            return
+        }
         results.forEach { result ->
             val job = result.outcome.job
             if (job.deliveryJobId !in recorded) {
@@ -167,6 +190,29 @@ class DeliveryWorker(
             count(destination, result.label)
             val failed = result.outcome as? Failed
             if (failed?.dlq == true) log.warn("전달 DLQ deliveryJobId={} {} {} attempts={} {}", job.deliveryJobId, destination, job.resourceKey, job.attempts + 1, failed.error)
+        }
+        // 도어락 반영 확인 시각 (ADR 0013-9): 기록한 권한 결과만
+        val credentials = results.mapNotNull { it.outcome as? Confirmed }
+            .filter { it.job.resourceType == ResourceType.CREDENTIAL && it.job.deliveryJobId in recorded }
+            .associate { it.job.resourceKey to it.confirmedVersion }
+        if (credentials.isNotEmpty()) confirmations.record(credentials, now)
+    }
+
+    /**
+     * 일시 오류(연결 끊김·primary 전환 등)면 기록을 다시 시도한다. 기록은 `_id + leaseToken` 조건이고 기록된 작업은 토큰을 지우므로
+     * 앞 시도가 일부 반영됐어도 다시 해서 두 번 반영되지 않는다 (반영된 작업은 completedLeaseToken으로 기록된 것으로 센다).
+     */
+    private fun recordWithRetry(outcomes: List<DeliveryOutcome>, now: Instant): Set<String> {
+        var attempt = 1
+        while (true) {
+            try {
+                return store.recordAll(outcomes, now)
+            } catch (e: RuntimeException) {
+                if (attempt >= RECORD_ATTEMPTS) throw e
+                log.warn("전달 결과 기록 일시 실패, 다시 시도 attempt={}", attempt, e)
+                Thread.sleep(RECORD_RETRY_DELAY.toMillis() * attempt)
+                attempt++
+            }
         }
     }
 
@@ -217,13 +263,18 @@ class DeliveryWorker(
         is LatestState.Reservation -> latest.externalReservationId
             ?.let { port.sendReservation(destination, latest.reservationId, ReservationStatusCommand(commandId, it, latest.status, latest.version)) }
             ?: SendResult.Failed(FailureKind.CONTRACT_ERROR, "외부 예약 번호가 없는 예약은 채널에 보낼 수 없습니다")
+        is LatestState.Credential -> doorlockPort.send(
+            latest.credentialId,
+            CredentialCommand(commandId, latest.deviceId, latest.state, latest.validFrom.toString(), latest.validUntil.toString(), latest.version),
+        )
     }
 
     private fun recordPropagation(destination: String, since: Instant, now: Instant) {
         val timer = propagation.computeIfAbsent(destination) {
             // 판정 기준(PLAN 6절, 정상 시 p95 < 2초) 경계를 버킷에 넣어 2초 미만 비율을 정확히 센다 (기본 경계는 1.79·2.15초)
+            // 5분 경계: 도어락 진행성 판정 "상태 변경 후 5분 내 반영 비율" (PLAN 6절 Phase 4)
             Timer.builder("staygate.delivery.propagation").tag("destination", it).publishPercentileHistogram()
-                .serviceLevelObjectives(PROPAGATION_TARGET).register(meterRegistry)
+                .serviceLevelObjectives(PROPAGATION_TARGET, Duration.ofMinutes(5), Duration.ofMinutes(10), Duration.ofMinutes(15)).register(meterRegistry)
         }
         timer.record(Duration.between(since, now).coerceAtLeast(Duration.ZERO))
     }
@@ -262,5 +313,7 @@ class DeliveryWorker(
         val log = LoggerFactory.getLogger(DeliveryWorker::class.java)
         val PROPAGATION_TARGET: Duration = Duration.ofSeconds(2)
         const val MAX_ROUNDS_PER_TICK = 50
+        const val RECORD_ATTEMPTS = 3
+        val RECORD_RETRY_DELAY: Duration = Duration.ofMillis(50)
     }
 }

@@ -15,7 +15,7 @@ import java.time.Clock
 import java.time.Instant
 import java.util.UUID
 
-enum class AggregateType { RESERVATION, INVENTORY }
+enum class AggregateType { RESERVATION, INVENTORY, CREDENTIAL }
 
 /**
  * Transactional Outbox 기록 (ADR 0003). 리소스 키와 버전만 남긴다.
@@ -69,11 +69,16 @@ class OutboxWriter(private val mongoTemplate: MongoTemplate, private val clock: 
     fun inventory(roomTypeId: String, date: String, version: Long) =
         write(AggregateType.INVENTORY, "$roomTypeId:$date", version, INVENTORY_CHANGED)
 
+    /** 출입 권한 변경 (ADR 0013-8). 내용은 전달 워커가 보내기 직전에 권한 문서의 최신 상태로 만든다. */
+    fun credential(credentialId: String, version: Long) =
+        write(AggregateType.CREDENTIAL, credentialId, version, CREDENTIAL_CHANGED)
+
     private fun write(type: AggregateType, key: String, version: Long, eventType: String) {
         mongoTemplate.insert(OutboxEvent(UUID.randomUUID().toString(), type, key, version, eventType, clock.nowMillis()))
     }
 
     companion object {
         const val INVENTORY_CHANGED = "INVENTORY_CHANGED"
+        const val CREDENTIAL_CHANGED = "CREDENTIAL_CHANGED"
     }
 }

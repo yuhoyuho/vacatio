@@ -13,8 +13,8 @@ object Channels {
     fun isKnown(channel: String): Boolean = channel in ALL
 }
 
-/** 전송 대상 리소스. 버전은 리소스 단위로 비교한다 (PLAN 5.4 표). */
-enum class ResourceType { INVENTORY, RESERVATION }
+/** 전송 대상 리소스. 버전은 리소스 단위로 비교한다 (PLAN 5.4 표). CREDENTIAL은 도어락 대상이다 (ADR 0013-8). */
+enum class ResourceType { INVENTORY, RESERVATION, CREDENTIAL }
 
 /**
  * core → 채널: 재고 노출값. `PUT /channels/{ch}/inventory/{roomTypeId}/{date}`

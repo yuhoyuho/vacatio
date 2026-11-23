@@ -269,10 +269,12 @@ class ModelBService(
     private fun cancelled(reservation: Reservation, now: Instant): Reservation {
         val id = reservation.reservationId
         val changed = when (reservation.status) {
-            ReservationStatus.CONFIRMED -> transitions.cancelWithin(id, now)
+            // ASSIGNED면 객실 점유를 풀고 권한을 회수한다 (cancelWithin, ADR 0013)
+            ReservationStatus.CONFIRMED, ReservationStatus.ASSIGNED -> transitions.cancelWithin(id, now)
             ReservationStatus.PENDING_REVIEW -> transitions.moveWithin(id, ReservationStatus.PENDING_REVIEW, ReservationStatus.CANCELLED, now)
             ReservationStatus.REJECTING -> transitions.moveWithin(id, ReservationStatus.REJECTING, ReservationStatus.REJECTED, now)
-            // ASSIGNED 외부 취소(객실 배정 해제)는 Phase 4. 그 밖의 상태(CANCELLED·REJECTED 등)는 이미 끝났다
+            // 숙박 중(CHECKED_IN)·끝난 예약(CHECKED_OUT·CANCELLED·REJECTED 등)은 바꾸지 않는다. 숙박이 시작된 뒤의 외부 취소는
+            // 외부 상태로만 남는다 (검사기 external-state도 위반으로 보지 않는다. 정산·환불은 범위 밖)
             else -> null
         }
         // 끝난 예약에 남은 검토 항목(확보 실패·가격 불일치)은 운영자가 처리할 것이 없다 → 함께 닫는다 (코드 리뷰)

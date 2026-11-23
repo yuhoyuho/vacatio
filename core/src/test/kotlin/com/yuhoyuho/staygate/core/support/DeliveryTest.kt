@@ -12,5 +12,11 @@ import org.springframework.test.context.TestPropertySource
 @Retention(AnnotationRetention.RUNTIME)
 @IntegrationTest
 @WithChannelSimulator
-@TestPropertySource(properties = ["staygate.channels.read-timeout=1s", "staygate.channels.connect-timeout=1s"])
+// 도어락도 같은 워커로 보내므로(ADR 0013-8) lease 판정에 들어간다 → 같은 짧은 타임아웃을 쓴다
+@TestPropertySource(
+    properties = [
+        "staygate.channels.read-timeout=1s", "staygate.channels.connect-timeout=1s",
+        "staygate.doorlock.read-timeout=1s", "staygate.doorlock.connect-timeout=1s",
+    ],
+)
 annotation class DeliveryTest

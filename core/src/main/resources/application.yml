@@ -14,7 +14,8 @@ spring:
   task:
     scheduling:
       pool:
-        size: 4
+        # Phase 4에서 배정 워커·도어락 대사(HTTP)·회수 감시가 더해져 스케줄 작업이 11개다 → 오래 걸리는 작업이 겹쳐도 전달·디스패치가 밀리지 않게 8 (코드 리뷰)
+        size: 8
       thread-name-prefix: staygate-scheduling-
 
 server:
@@ -33,6 +34,10 @@ staygate:
   # 운영자 API(/admin) 토큰 (ADR 0012-10). 개발용 기본값, 실험·배포는 환경변수로 덮는다
   admin:
     token: ${STAYGATE_ADMIN_TOKEN:dev-only-admin-token}
+  # 도어락 게이트웨이 (ADR 0013-8). 비밀키는 실험·운영에서 환경변수로 덮는다
+  doorlock:
+    base-url: ${STAYGATE_DOORLOCK_BASE_URL:http://localhost:8082}
+    secret: ${STAYGATE_DOORLOCK_SECRET:dev-only-doorlock-secret}
 
 management:
   endpoints:

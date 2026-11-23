@@ -129,12 +129,22 @@ jobs:
       - name: Phase 3 experiment (reduced, modelb)
         run: SKIP_BUILD=1 VUS=10 DURATION=1m scripts/experiment-phase2.sh modelb
 
+      # Phase 4 도어락 축소판 (ADR 0013): 예약 200건 생명주기. 안전성(되살아난 권한·배정 충돌·유효기간 밖 권한 0)과 장애 해제 후 수렴을 판정.
+      # 진행성 수치(5분 내 반영 비율 등)는 기록용. 1,000건·10분 장애 실험은 로컬에서 실행해 리포트 05에 기록한다.
+      - name: Phase 4 experiment (reduced, doorlock faults)
+        run: RESERVATIONS=200 VUS=10 FAULT_TAIL=120 CONVERGE_LIMIT=300 scripts/experiment-doorlock.sh doorlock
+
+      - name: Phase 4 experiment (reduced, doorlock outage 1m)
+        run: SKIP_BUILD=1 RESERVATIONS=200 VUS=10 OUTAGE_AFTER=20 OUTAGE=60 CONVERGE_LIMIT=300 scripts/experiment-doorlock.sh doorlock-outage
+
       - name: Upload experiment results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: experiment-phase2
-          path: build/experiments/phase2/
+          path: |
+            build/experiments/phase2/
+            build/experiments/doorlock/
           retention-days: 7
           if-no-files-found: ignore
 

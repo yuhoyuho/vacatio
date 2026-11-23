@@ -68,11 +68,12 @@ data class ReservationResponse(
     val version: Long,
     val channel: String? = null,
     val externalReservationId: String? = null,
+    val roomId: String? = null,
 ) {
     companion object {
         fun of(r: Reservation) = ReservationResponse(
             r.reservationId, r.status, r.roomTypeId, r.checkIn, r.checkOut, r.quantity, r.quoteId, r.priceSnapshot, r.expiresAt, r.version,
-            r.channel, r.externalReservationId,
+            r.channel, r.externalReservationId, r.roomId,
         )
     }
 }

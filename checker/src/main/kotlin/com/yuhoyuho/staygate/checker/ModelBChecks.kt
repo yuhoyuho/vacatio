@@ -12,6 +12,9 @@ internal object ExternalStateCheck : Check {
 
     private val ENDED = setOf("CANCELLED", "REJECTED")
 
+    // 숙박이 시작된 뒤(체크인·체크아웃)의 외부 취소는 core가 바꾸지 않고 외부 상태로만 남긴다 (ADR 0013, ModelBService) → 위반이 아니다
+    private val STAYED = setOf("CHECKED_IN", "CHECKED_OUT")
+
     override fun run(context: SnapshotContext): List<Violation> {
         val states = context.documents(Schema.EXTERNAL_STATES).associateBy { "${it.getString("channel")}:${it.getString("externalReservationId")}" }
         return context.documents(Schema.RESERVATIONS).filter { it.getString("channelModel") == "B" }.mapNotNull { r ->
@@ -23,7 +26,7 @@ internal object ExternalStateCheck : Check {
             val linked = state.getString("reservationId")
             when {
                 linked != id -> Violation(name, id, "외부 상태가 다른 예약을 가리킵니다 reservationId=$linked")
-                external == "CANCELLED" && status !in ENDED -> Violation(name, id, "외부 CANCELLED v${state.get("lastExternalVersion")}인데 내부 $status")
+                external == "CANCELLED" && status !in ENDED && status !in STAYED -> Violation(name, id, "외부 CANCELLED v${state.get("lastExternalVersion")}인데 내부 $status")
                 external != "CANCELLED" && status in ENDED -> Violation(name, id, "내부 ${status}인데 외부 $external v${state.get("lastExternalVersion")}")
                 else -> null
             }
@@ -35,4 +38,4 @@ internal object ExternalStateCheck : Check {
  * 정합성 검사 전체 (실행 순서 = 보고 순서). 검사기 CLI와 core 동시성 테스트의 마지막 판정이 같은 목록을 쓴다 (ADR 0007-6).
  * 모델 B 데이터가 없으면 Phase 3 검사는 위반을 내지 않는다 → Phase 1·2 판정과 같다.
  */
-val consistencyChecks: List<Check> = phase1Checks + ExternalStateCheck
+val consistencyChecks: List<Check> = phase1Checks + ExternalStateCheck + doorlockChecks

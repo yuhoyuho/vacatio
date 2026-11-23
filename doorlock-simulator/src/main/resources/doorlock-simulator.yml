@@ -18,3 +18,7 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
+
+# 도어락 게이트웨이 (ADR 0013). core → 도어락 명령의 HMAC 비밀키. 운영에서는 환경변수로 덮는다
+doorlocksim:
+  secret: ${DOORLOCKSIM_SECRET:dev-only-doorlock-secret}

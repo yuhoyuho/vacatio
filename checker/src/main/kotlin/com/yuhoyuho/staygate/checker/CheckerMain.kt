@@ -41,6 +41,7 @@ internal fun runChecker(uri: String, checks: List<Check>): Int = try {
             return@use 2
         }
 
+        checks.forEach { it.prepare() }
         val report = SnapshotReader.read(client, database) { CheckRunner(checks).run(it) }
         report.violations.forEach { println("VIOLATION [${it.check}] ${it.key}: ${it.detail}") }
         println("StayGate consistency checker: ${report.summary()}")

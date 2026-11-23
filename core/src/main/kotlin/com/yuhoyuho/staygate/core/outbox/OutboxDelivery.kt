@@ -270,6 +270,20 @@ class DeliveryStore(private val mongoTemplate: MongoTemplate) {
             .toSet()
     }
 
+    /**
+     * 결과를 기록하지 못한 작업을 lease 만료 전에 돌려놓는다 (구현 명세 Q2). 아직 이 워커의 lease를 쥔 작업만 바뀐다
+     * (`_id + leaseToken` 조건). 시도 횟수는 그대로 두고 바로 다시 시도한다: 보내기는 성공했을 수 있다. 돌려놓은 건수.
+     */
+    fun release(jobs: List<OutboxDelivery>, now: Instant): Int {
+        val tokens = jobs.mapNotNull { it.leaseToken }.distinct()
+        if (tokens.isEmpty()) return 0
+        return mongoTemplate.updateMulti(
+            Query(Criteria.where("_id").`in`(jobs.map { it.deliveryJobId }).and("leaseToken").`in`(tokens).and("status").`is`(DeliveryStatus.IN_FLIGHT)),
+            Update().set("status", DeliveryStatus.PENDING).set("nextAttemptAt", now).set("updatedAt", now).unset("leaseToken").unset("leaseUntil"),
+            OutboxDelivery::class.java,
+        ).modifiedCount.toInt()
+    }
+
     private fun recordPipeline(outcome: DeliveryOutcome, nowDate: Date): List<Document> {
         val common = Document()
             .append("lastCommandId", outcome.commandId)

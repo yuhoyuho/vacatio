@@ -19,6 +19,9 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import com.yuhoyuho.staygate.core.doorlock.CredentialConfirmations
+import com.yuhoyuho.staygate.core.doorlock.DoorlockPort
+import com.yuhoyuho.staygate.core.doorlock.DoorlockProperties
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.data.mongodb.core.query.Criteria
 import org.springframework.data.mongodb.core.query.Query
@@ -41,6 +44,10 @@ class DeliveryBatchRecordTest(
     @Autowired private val channels: ChannelProperties,
     @Autowired private val backoff: DeliveryBackoff,
     @Autowired private val meterRegistry: MeterRegistry,
+    @Autowired private val destinations: DeliveryDestinations,
+    @Autowired private val doorlockPort: DoorlockPort,
+    @Autowired private val doorlock: DoorlockProperties,
+    @Autowired private val confirmations: CredentialConfirmations,
     @Autowired private val fx: Fixtures,
 ) : DeliveryTestBase() {
 
@@ -146,7 +153,7 @@ class DeliveryBatchRecordTest(
     fun `lease가 배치 최악 처리 시간의 2배보다 짧으면 기동에 실패한다`() {
         // 테스트 설정: 연결 1초 + 읽기 1초. 배치 32 / 스레드 8 → 최악 ⌈32/8⌉ × 2초 = 8초 → lease ≥ 16초
         fun worker(lease: Duration) = DeliveryWorker(
-            store, reader, port, channels, backoff, meterRegistry, clock,
+            store, reader, port, channels, backoff, meterRegistry, clock, destinations, doorlockPort, doorlock, confirmations,
             lease = lease, batchSize = 32, maxAttempts = 10, threadsPerChannel = 8,
         )
 

@@ -49,6 +49,17 @@ class ModelBChecksTest {
     }
 
     @Test
+    fun `숙박이 시작된 뒤의 외부 취소는 core가 바꾸지 않으므로 외부 상태 위반이 아니다`() {
+        seed.modelB("b1", "rt", listOf(d1), "CHECKED_IN").externalState("airbnb", "airbnb-b1", 2, "CANCELLED", "b1")
+            .ledger("rt", d1, 1, "b1", "SECURE", 0, 1)
+            .modelB("b2", "rt", listOf(d1), "CHECKED_OUT").externalState("airbnb", "airbnb-b2", 2, "CANCELLED", "b2")
+            .ledger("rt", d1, 2, "b2", "SECURE", 0, 1)
+            .day("rt", d1, total = 2, confirmed = 2, version = 2)
+
+        assertThat(run().of("external-state")).isEmpty()
+    }
+
+    @Test
     fun `외부는 취소됐는데 내부가 아직 활성이면 외부 상태 위반이다`() {
         seed.modelB("b1", "rt", listOf(d1), "CONFIRMED").externalState("airbnb", "airbnb-b1", 2, "CANCELLED", "b1")
             .ledger("rt", d1, 1, "b1", "SECURE", 0, 1)

@@ -7,6 +7,7 @@ import io.micrometer.core.instrument.MeterRegistry
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import com.yuhoyuho.staygate.core.doorlock.DoorlockProperties
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.data.mongodb.core.query.Criteria
@@ -51,7 +52,7 @@ class OutboxDispatcherPipelineTest(
     private val created = mutableListOf<OutboxDispatcher>()
 
     private fun dispatcher(store: DeliveryStore, pipeline: Int = 2) =
-        OutboxDispatcher(mongoTemplate, store, channels, meterRegistry, clock, batchSize = 100, pipeline = pipeline).also { created += it }
+        OutboxDispatcher(mongoTemplate, store, channels, meterRegistry, clock, DoorlockProperties(), batchSize = 100, pipeline = pipeline).also { created += it }
 
     @AfterEach
     fun 디스패처_종료() = created.forEach { it.destroy() }

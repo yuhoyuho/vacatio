@@ -4,12 +4,11 @@ import org.hamcrest.Matchers.containsString
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics
-import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.test.web.servlet.MockMvc
 import org.springframework.test.web.servlet.get
 
-@SpringBootTest
+@SimulatorTest
 @AutoConfigureMockMvc
 @AutoConfigureMetrics // 테스트에서는 지표 내보내기(Prometheus)가 기본으로 꺼져 있다
 class ActuatorEndpointsTest(@Autowired private val mockMvc: MockMvc) {

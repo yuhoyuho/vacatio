@@ -1,6 +1,8 @@
 package com.yuhoyuho.staygate.core.outbox
 
 import com.yuhoyuho.staygate.contracts.channel.ResourceType
+import com.yuhoyuho.staygate.contracts.doorlock.DoorlockApiPaths
+import com.yuhoyuho.staygate.core.doorlock.DoorlockProperties
 import com.yuhoyuho.staygate.core.channel.ChannelProperties
 import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.reservation.Reservation
@@ -39,6 +41,7 @@ class OutboxDispatcher(
     private val channels: ChannelProperties,
     private val meterRegistry: MeterRegistry,
     private val clock: Clock,
+    private val doorlock: DoorlockProperties,
     @Value("\${staygate.outbox.dispatch-batch-size:300}") private val batchSize: Int,
     @Value("\${staygate.outbox.dispatch-pipeline:4}") private val pipeline: Int = 4,
 ) : DisposableBean {
@@ -160,7 +163,8 @@ class OutboxDispatcher(
             val occurredAt = group.minOf { it.occurredAt }
             // 모델 B 확보 실패 보류(PENDING_REVIEW)는 채널에 보내지 않는다 (ADR 0012-6). 채널 입장에서 이 예약은 이미 확정이다.
             // 뒤이은 수용(CONFIRMED)·거절(REJECTING) 이벤트가 오면 그 버전으로 작업이 생긴다
-            if (aggregateType == AggregateType.RESERVATION && group.all { it.type == UNSENT_RESERVATION_STATUS }) return@flatMap emptyList()
+            // 객실 배정·체크인·체크아웃도 채널에 보내지 않는다 (ADR 0013-7). 객실·출입은 내부 운영 정보다
+            if (aggregateType == AggregateType.RESERVATION && group.all { it.type in UNSENT_RESERVATION_STATUSES }) return@flatMap emptyList()
             destinations(aggregateType, key, group.first().eventId, owners).map { destination ->
                 DeliveryChange(destination, aggregateType.toResourceType(), key, version, occurredAt)
             }
@@ -195,15 +199,18 @@ class OutboxDispatcher(
                 listOfNotNull(owners[key]?.takeIf { it in channels.names })
             }
         }
+        // 출입 권한은 도어락 게이트웨이 하나로 보낸다 (ADR 0013-8). 꺼져 있으면 대상 없음 (처리 완료로만 표시)
+        AggregateType.CREDENTIAL -> listOfNotNull(DoorlockApiPaths.DESTINATION.takeIf { doorlock.enabled })
     }
 
     private fun AggregateType.toResourceType() = when (this) {
         AggregateType.INVENTORY -> ResourceType.INVENTORY
         AggregateType.RESERVATION -> ResourceType.RESERVATION
+        AggregateType.CREDENTIAL -> ResourceType.CREDENTIAL
     }
 
     private companion object {
-        const val UNSENT_RESERVATION_STATUS = "PENDING_REVIEW"
+        val UNSENT_RESERVATION_STATUSES = setOf("PENDING_REVIEW", "ASSIGNED", "CHECKED_IN", "CHECKED_OUT")
         val log = LoggerFactory.getLogger(OutboxDispatcher::class.java)
     }
 }

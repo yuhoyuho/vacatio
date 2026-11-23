@@ -51,6 +51,15 @@ class AdminAuthTest(@Autowired private val mockMvc: MockMvc) : IntegrationTestBa
     }
 
     @Test
+    fun `수동 대사는 대상을 정확히 받고 모르는 대상은 400으로 거절한다`() {
+        // 오타가 조용히 채널 대사로 바뀌지 않게 한다 (코드 리뷰)
+        AdminApi(mockMvc).post("/admin/reconciliation-runs?target=doorLock").andExpect {
+            status { isBadRequest() }
+            jsonPath("$.code") { value("INVALID_REQUEST") }
+        }
+    }
+
+    @Test
     fun `맞는 토큰이면 통과한다`() {
         val admin = AdminApi(mockMvc)
         admin.get("/admin/review-queue").andExpect { status { isOk() } }
