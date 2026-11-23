@@ -17,3 +17,9 @@ Docker Desktop이 꺼져 있으면 Testcontainers 테스트가 skip되면서 빌
 | 2026-11-23 | Q8 | 전체 빌드 | 406 tests, skip 0, fail 0 |
 | 2026-11-23 | Q9 | 전체 빌드 | 417 tests, skip 0, fail 0 |
 | 2026-11-23 | Q10 | 전체 빌드 | 421 tests, skip 0, fail 0 |
+| 2026-11-23 | Q11 | experiment-doorlock.sh doorlock (100건 스모크) | PASS, 안전성 0, 수렴 4초 |
+| 2026-11-23 | Q11 | experiment-doorlock.sh doorlock (1,000건) | PASS, 안전성 표본 26/26 0, 5분 내 반영 100% (n=1,487), p95 10초, 수렴 4초 |
+| 2026-11-23 | Q11 | experiment-doorlock.sh doorlock-outage (1,000건, 10분) 1차 | FAIL — 검사기 거짓 양성 1표본 (스냅샷 뒤 발급된 권한). 수렴 19초 |
+| 2026-11-23 | Q11 | experiment-doorlock.sh doorlock-outage 2차 (검사기 수정 후) | PASS, 안전성 표본 48/48 0, 해제 후 수렴 73초, DLQ 749 → 대사로 수렴 |
+| 2026-11-23 | Q11 | experiment-phase2.sh modelb (10 VU 1분, 고친 CLI) | PASS, external-state 포함 12 checks 위반 0 |
+| 2026-11-23 | Q11 | 전체 빌드 | 422 tests, skip 0, fail 0 |

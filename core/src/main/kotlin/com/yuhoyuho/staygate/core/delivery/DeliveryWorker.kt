@@ -273,7 +273,7 @@ class DeliveryWorker(
             // 판정 기준(PLAN 6절, 정상 시 p95 < 2초) 경계를 버킷에 넣어 2초 미만 비율을 정확히 센다 (기본 경계는 1.79·2.15초)
             // 5분 경계: 도어락 진행성 판정 "상태 변경 후 5분 내 반영 비율" (PLAN 6절 Phase 4)
             Timer.builder("staygate.delivery.propagation").tag("destination", it).publishPercentileHistogram()
-                .serviceLevelObjectives(PROPAGATION_TARGET, Duration.ofMinutes(5)).register(meterRegistry)
+                .serviceLevelObjectives(PROPAGATION_TARGET, Duration.ofMinutes(5), Duration.ofMinutes(10), Duration.ofMinutes(15)).register(meterRegistry)
         }
         timer.record(Duration.between(since, now).coerceAtLeast(Duration.ZERO))
     }
