@@ -8,7 +8,10 @@ import com.yuhoyuho.staygate.core.channel.ChannelPort
 import com.yuhoyuho.staygate.core.channel.ChannelProperties
 import com.yuhoyuho.staygate.core.channel.SnapshotResult
 import com.yuhoyuho.staygate.core.common.mongo.CollectionSpec
+import com.yuhoyuho.staygate.core.common.error.ErrorCode
+import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.nowMillis
+import com.yuhoyuho.staygate.core.doorlock.DoorlockProperties
 import com.yuhoyuho.staygate.core.inventory.InventoryDay
 import com.yuhoyuho.staygate.core.outbox.DeliveryStore
 import com.yuhoyuho.staygate.core.outbox.Reopen
@@ -184,14 +187,23 @@ class ChannelReconciler(
 /** 실험·테스트용 최소 운영 API (전체 운영자 API는 Phase 3, PLAN 5.8). */
 @RestController
 @RequestMapping("/admin/reconciliation-runs")
-class ReconciliationController(private val reconciler: ChannelReconciler, private val doorlock: DoorlockReconciler) {
+class ReconciliationController(
+    private val reconciler: ChannelReconciler,
+    private val doorlock: DoorlockReconciler,
+    private val doorlockProperties: DoorlockProperties,
+) {
 
     /** [target]: channels(기본) 또는 doorlock (ADR 0013). */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     fun run(@RequestParam(defaultValue = "channels") target: String): ReconciliationRun = when (target) {
-        "doorlock" -> doorlock.runOnce(ReconciliationTrigger.MANUAL)
-        else -> reconciler.runOnce(ReconciliationTrigger.MANUAL)
+        "channels" -> reconciler.runOnce(ReconciliationTrigger.MANUAL)
+        "doorlock" -> {
+            if (!doorlockProperties.enabled) throw StayGateException(ErrorCode.INVALID_REQUEST, "도어락 연동이 꺼져 있습니다 (staygate.doorlock.enabled=false)")
+            doorlock.runOnce(ReconciliationTrigger.MANUAL)
+        }
+        // 오타가 조용히 채널 대사로 바뀌지 않게 거절한다 (코드 리뷰)
+        else -> throw StayGateException(ErrorCode.INVALID_REQUEST, "알 수 없는 대사 대상: $target (channels 또는 doorlock)")
     }
 
     @GetMapping

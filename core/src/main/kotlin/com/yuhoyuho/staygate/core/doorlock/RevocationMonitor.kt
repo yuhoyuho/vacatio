@@ -49,6 +49,7 @@ class RevocationMonitor(
     private val reviews: ReviewItemStore,
     private val clock: Clock,
     meterRegistry: MeterRegistry,
+    private val properties: DoorlockProperties,
     @Value("\${staygate.doorlock.revoke-alert-after:2m}") private val alertAfter: Duration,
     @Value("\${staygate.doorlock.revoke-queue-after:15m}") private val queueAfter: Duration,
 ) {
@@ -69,6 +70,8 @@ class RevocationMonitor(
 
     @Synchronized
     fun runOnce(): RevocationReport {
+        // 도어락 연동이 꺼져 있으면 회수가 확인될 길이 없다 → 경보·큐가 영원히 쌓이지 않게 감시하지 않는다 (코드 리뷰)
+        if (!properties.enabled) return RevocationReport(0, 0, 0, 0, 0, 0)
         val now = clock.nowMillis()
         val pending = mongoTemplate.find(
             Query(Criteria.where("desiredState").`is`(CredentialState.REVOKED).and("revokeConfirmedAt").`is`(null)),
@@ -93,6 +96,8 @@ class RevocationMonitor(
     private fun enqueue(credential: Credential, now: Instant): Boolean = try {
         txRunner.run("revoke-unconfirmed") {
             if (reviews.findOpen(credential.reservationId, ReviewType.DOORLOCK_REVOKE_UNCONFIRMED) != null) return@run false
+            // 운영자가 현장 조치를 마친(acknowledge) 예약은 다시 열지 않는다. 경보 지표는 확인될 때까지 계속 센다
+            if (reviews.wasAcknowledged(credential.reservationId, ReviewType.DOORLOCK_REVOKE_UNCONFIRMED)) return@run false
             val detail = "회수 요청 ${credential.revokeRequestedAt} 이후 도어락 확인 없음 credentialId=${credential.credentialId} " +
                 "deviceId=${credential.deviceId} roomId=${credential.roomId} (현장에서 출입 차단 확인)"
             reviews.open(ReviewType.DOORLOCK_REVOKE_UNCONFIRMED, credential.reservationId, null, detail, now)

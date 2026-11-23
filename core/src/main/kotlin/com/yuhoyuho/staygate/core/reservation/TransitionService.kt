@@ -6,6 +6,9 @@ import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.nowMillis
 import com.yuhoyuho.staygate.core.common.tx.TxRunner
 import com.yuhoyuho.staygate.core.credential.CredentialService
+import com.yuhoyuho.staygate.core.review.ReviewItemStore
+import com.yuhoyuho.staygate.core.review.ReviewResolution
+import com.yuhoyuho.staygate.core.review.ReviewType
 import com.yuhoyuho.staygate.core.room.RoomStore
 import com.yuhoyuho.staygate.core.inventory.InventoryOperations
 import com.yuhoyuho.staygate.core.inventory.LedgerTransition
@@ -65,6 +68,7 @@ class TransitionService(
     private val clock: Clock,
     private val rooms: RoomStore,
     private val credentials: CredentialService,
+    private val reviews: ReviewItemStore,
 ) {
 
     /** `status == HOLD && expiresAt > now`일 때만 CONFIRMED. 이미 CONFIRMED면 현재 상태 그대로(no-op). */
@@ -117,6 +121,8 @@ class TransitionService(
             rooms.release(reservationId)
             credentials.revokeWithin(reservationId, now)
         }
+        // 배정 실패로 열려 있던 운영자 항목은 처리할 것이 없어진다 (코드 리뷰). 모델 B 외부 취소는 ModelBService가 모든 종류를 닫는다
+        reviews.resolveOpen(reservationId, ReviewType.ROOM_ASSIGNMENT_FAILED, ReviewResolution.RESERVATION_ENDED, now)
         return after(before, ReservationStatus.CANCELLED, now)
     }
 

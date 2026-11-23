@@ -10,6 +10,7 @@ import com.yuhoyuho.staygate.core.reservation.Reservation
 import com.yuhoyuho.staygate.core.reservation.ReservationStatus
 import com.yuhoyuho.staygate.core.reservation.TransitionService
 import com.yuhoyuho.staygate.core.review.ReviewItem
+import com.yuhoyuho.staygate.core.review.ReviewQueueService
 import com.yuhoyuho.staygate.core.review.ReviewResolution
 import com.yuhoyuho.staygate.core.review.ReviewStatus
 import com.yuhoyuho.staygate.core.review.ReviewType
@@ -33,6 +34,8 @@ class RoomAssignmentTest(
     @Autowired private val holds: HoldService,
     @Autowired private val transitions: TransitionService,
     @Autowired private val worker: RoomAssignmentWorker,
+    @Autowired private val assignment: RoomAssignmentService,
+    @Autowired private val reviewQueue: ReviewQueueService,
     @Autowired private val fx: Fixtures,
 ) : IntegrationTestBase() {
 
@@ -177,12 +180,58 @@ class RoomAssignmentTest(
     }
 
     @Test
+    fun `배정 실패 중인 확정 예약을 취소하면 열린 배정 실패 항목도 닫는다`() {
+        fx.room("rt-1", dec1, days = 1, total = 1)
+        val id = confirmed(dec1, 1) // 객실 0개 → 배정 실패
+        worker.runOnce()
+        assertThat(reviews().single().status).isEqualTo(ReviewStatus.OPEN)
+
+        transitions.cancel(id)
+
+        assertThat(reviews()).singleElement().satisfies({
+            assertThat(it.status).isEqualTo(ReviewStatus.RESOLVED)
+            assertThat(it.resolution).isEqualTo(ReviewResolution.RESERVATION_ENDED)
+        })
+    }
+
+    @Test
+    fun `배정 실패 항목을 운영자가 확인 처리하면 같은 예약은 다시 등록하지 않는다`() {
+        fx.room("rt-1", dec1, days = 1, total = 1)
+        confirmed(dec1, 1)
+        worker.runOnce()
+        reviewQueue.acknowledge(reviews().single().id)
+
+        clock.advance(java.time.Duration.ofMinutes(5))
+        worker.runOnce()
+
+        assertThat(reviews()).singleElement().satisfies({ assertThat(it.resolution).isEqualTo(ReviewResolution.ACKNOWLEDGED) })
+    }
+
+    @Test
+    fun `배정할 수 없는 예약은 잠시 건너뛰어 배치 뒤쪽의 예약이 굶지 않는다`() {
+        fx.room("rt-x", dec1, days = 1, total = 2) // 객실 없는 타입
+        fx.room("rt-1", dec1, days = 1, total = 1)
+        fx.rooms("rt-1", count = 1)
+        val stuck = (1..2).map { holds.hold(HoldCommand("c1", "x$it", fx.quote("rt-x", dec1, dec1.plusDays(1)).quoteId)).body.reservationId.also { transitions.confirm(it) } }
+        clock.advance(java.time.Duration.ofSeconds(1)) // createdAt 순서: 막힌 예약이 앞
+        val waiting = confirmed(dec1, 1)
+        val small = RoomAssignmentWorker(mongoTemplate, assignment, clock, batchSize = 2, failureBackoff = java.time.Duration.ofMinutes(1))
+
+        assertThat(small.runOnce()).isZero() // 앞의 2건이 배치를 채우고 실패
+        assertThat(small.runOnce()).isEqualTo(1) // 실패한 2건은 1분 동안 빠진다
+
+        assertThat(reservation(waiting).status).isEqualTo(ReservationStatus.ASSIGNED)
+        assertThat(stuck.map { reservation(it).status }).containsOnly(ReservationStatus.CONFIRMED)
+    }
+
+    @Test
     fun `객실이 재고보다 적으면 배정 실패를 리뷰 항목으로 남기고 객실이 생기면 배정하며 항목을 닫는다`() {
         fx.room("rt-1", dec1, days = 1, total = 2)
         fx.rooms("rt-1", count = 1)
         val ids = listOf(confirmed(dec1, 1), confirmed(dec1, 1))
 
         assertThat(worker.runOnce()).isEqualTo(1)
+        clock.advance(java.time.Duration.ofMinutes(1)) // 실패한 예약은 재시도 지연(1분) 뒤 다시 시도한다
         worker.runOnce() // 다시 실패해도 항목을 또 만들지 않는다
 
         val waiting = ids.single { reservation(it).status == ReservationStatus.CONFIRMED }
@@ -193,6 +242,7 @@ class RoomAssignmentTest(
         })
 
         fx.rooms("rt-1", count = 1, startAt = 2)
+        clock.advance(java.time.Duration.ofMinutes(1))
         assertThat(worker.runOnce()).isEqualTo(1)
 
         assertThat(reservation(waiting).roomId).isEqualTo("rt-1-02")

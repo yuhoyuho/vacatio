@@ -66,25 +66,53 @@ class DoorlockFaultInjector(private val meterRegistry: MeterRegistry) {
     /** 같은 시드면 같은 장애 순서가 재현된다. */
     fun reseed(seed: Long) {
         random = Random(seed)
+        readRandom = Random(seed + 1)
     }
 
     fun resetCounts() = counts.clear()
 
     fun counts(): Map<String, Long> = counts.filterKeys { it != DoorlockFault.NONE }.mapKeys { it.key.name }.mapValues { it.value.get() }
 
-    fun decide(): DoorlockFault {
+    /** 명령 하나의 장애 판정. */
+    fun decide(): DoorlockFault = decideAmong(
+        listOf(
+            DoorlockFault.FAIL to settings.failureRate,
+            DoorlockFault.TIMEOUT to settings.timeoutRate,
+            DoorlockFault.RESPONSE_LOSS to settings.responseLossRate,
+            DoorlockFault.DELAYED_APPLY to settings.delayedApplyRate,
+        ),
+    )
+
+    /**
+     * 조회(대사용 스냅샷)의 장애 판정: 실패·타임아웃만 의미가 있다. 명령과 같은 난수를 쓰지 않아 고정 시드의 명령 장애 순서가
+     * 조회 횟수에 따라 어긋나지 않고, 적용하지 않는 장애(응답 유실·지연 적용)가 집계에 섞이지 않는다 (코드 리뷰).
+     */
+    fun decideRead(): DoorlockFault {
         val s = settings
+        val roll = readRandom.let { synchronized(it) { it.nextDouble() } }
+        val fault = when {
+            roll < s.failureRate -> DoorlockFault.FAIL
+            roll < s.failureRate + s.timeoutRate -> DoorlockFault.TIMEOUT
+            else -> DoorlockFault.NONE
+        }
+        record(fault)
+        return fault
+    }
+
+    @Volatile
+    private var readRandom = Random(System.nanoTime() + 1)
+
+    private fun decideAmong(candidates: List<Pair<DoorlockFault, Double>>): DoorlockFault {
         val roll = random.let { synchronized(it) { it.nextDouble() } }
         var threshold = 0.0
-        val fault = listOf(
-            DoorlockFault.FAIL to s.failureRate,
-            DoorlockFault.TIMEOUT to s.timeoutRate,
-            DoorlockFault.RESPONSE_LOSS to s.responseLossRate,
-            DoorlockFault.DELAYED_APPLY to s.delayedApplyRate,
-        ).firstOrNull { (_, rate) -> threshold += rate; roll < threshold }?.first ?: DoorlockFault.NONE
+        val fault = candidates.firstOrNull { (_, rate) -> threshold += rate; roll < threshold }?.first ?: DoorlockFault.NONE
+        record(fault)
+        return fault
+    }
+
+    private fun record(fault: DoorlockFault) {
         counts.computeIfAbsent(fault) { AtomicLong() }.incrementAndGet()
         if (fault != DoorlockFault.NONE) meterRegistry.counter("doorlocksim.faults", "kind", fault.name).increment()
-        return fault
     }
 }
 

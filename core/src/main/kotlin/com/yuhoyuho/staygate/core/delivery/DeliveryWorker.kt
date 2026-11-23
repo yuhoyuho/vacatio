@@ -172,7 +172,8 @@ class DeliveryWorker(
         } catch (e: RuntimeException) {
             // 결과를 끝내 기록하지 못했다 → lease(30초)를 기다리지 않게 잡은 작업을 바로 돌려놓는다 (Phase 3 리뷰 이월, 구현 명세 Q2).
             // 다음 회차가 같은 버전·같은 commandId로 다시 보내고 수신 측은 저장된 결과를 돌려준다 (중복 적용 없음)
-            val released = runCatching { store.release(results.map { it.outcome.job }, clock.nowMillis()) }
+            // 반영이 확인된 작업만 바로 돌려놓는다. 실패 결과(백오프·DLQ 판정)는 바로 다시 열면 그 판정이 사라지므로 lease 만료에 맡긴다 (코드 리뷰)
+            val released = runCatching { store.release(results.filter { it.outcome is Confirmed }.map { it.outcome.job }, clock.nowMillis()) }
                 .onFailure { log.error("전달 작업 반환도 실패, lease 만료를 기다린다 destination={}", destination, it) }
                 .getOrDefault(0)
             count(destination, "record_failed")

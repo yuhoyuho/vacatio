@@ -37,8 +37,9 @@ enum class ReviewStatus { OPEN, RESOLVED }
 /**
  * 처리 결과. EXTERNALLY_CANCELLED는 운영자 처리 전에 채널이 예약을 취소해 저절로 끝난 경우다.
  * CONFIRMED_LATE는 운영자 처리 전에 시스템이 늦게나마 해결한 경우다 (늦은 배정, 늦은 회수 확인. ADR 0013-10·11).
+ * RESERVATION_ENDED는 운영자 처리 전에 예약이 우리 쪽에서 끝나(취소) 처리할 것이 없어진 경우다 (코드 리뷰).
  */
-enum class ReviewResolution { ACCEPTED, REJECTED, ACKNOWLEDGED, EXTERNALLY_CANCELLED, CONFIRMED_LATE }
+enum class ReviewResolution { ACCEPTED, REJECTED, ACKNOWLEDGED, EXTERNALLY_CANCELLED, CONFIRMED_LATE, RESERVATION_ENDED }
 
 /**
  * 리뷰 큐 항목 (구현 명세 3절). 예약 상태와 같은 트랜잭션에서 만들고 닫는다.
@@ -87,6 +88,12 @@ class ReviewItemStore(private val mongoTemplate: MongoTemplate) {
 
     fun findOpen(reservationId: String, type: ReviewType): ReviewItem? = mongoTemplate.findOne(
         Query(Criteria.where("reservationId").`is`(reservationId).and("type").`is`(type).and("status").`is`(ReviewStatus.OPEN)),
+        ReviewItem::class.java,
+    )
+
+    /** 운영자가 이 예약·종류를 이미 확인 처리했는가. 감시·배정 워커는 확인된 항목을 다시 열지 않는다 (현장 조치 완료, 코드 리뷰). */
+    fun wasAcknowledged(reservationId: String, type: ReviewType): Boolean = mongoTemplate.exists(
+        Query(Criteria.where("reservationId").`is`(reservationId).and("type").`is`(type).and("resolution").`is`(ReviewResolution.ACKNOWLEDGED)),
         ReviewItem::class.java,
     )
 

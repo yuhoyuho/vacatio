@@ -6,7 +6,9 @@ import com.yuhoyuho.staygate.core.outbox.OutboxDispatcher
 import com.yuhoyuho.staygate.core.reservation.HoldCommand
 import com.yuhoyuho.staygate.core.reservation.HoldService
 import com.yuhoyuho.staygate.core.reservation.TransitionService
+import com.yuhoyuho.staygate.core.common.tx.TxRunner
 import com.yuhoyuho.staygate.core.review.ReviewItem
+import com.yuhoyuho.staygate.core.review.ReviewItemStore
 import com.yuhoyuho.staygate.core.review.ReviewQueueService
 import com.yuhoyuho.staygate.core.review.ReviewResolution
 import com.yuhoyuho.staygate.core.review.ReviewStatus
@@ -43,6 +45,8 @@ class RevocationMonitorTest(
     @Autowired private val reviewQueue: ReviewQueueService,
     @Autowired private val doorlock: DoorlockSimulator,
     @Autowired private val meterRegistry: MeterRegistry,
+    @Autowired private val txRunner: TxRunner,
+    @Autowired private val reviewStore: ReviewItemStore,
     @Autowired private val fx: Fixtures,
 ) : IntegrationTestBase() {
 
@@ -125,7 +129,7 @@ class RevocationMonitorTest(
     }
 
     @Test
-    fun `운영자는 현장 조치 후 회수 미확인 항목을 확인 처리할 수 있다`() {
+    fun `운영자가 현장 조치 후 회수 미확인 항목을 확인 처리하면 같은 예약은 다시 등록하지 않는다`() {
         revokeWhileDoorlockDown()
         clock.advance(Duration.ofMinutes(16))
         monitor.runOnce()
@@ -134,9 +138,26 @@ class RevocationMonitorTest(
 
         assertThat(result.item.status).isEqualTo(ReviewStatus.RESOLVED)
         assertThat(result.item.resolution).isEqualTo(ReviewResolution.ACKNOWLEDGED)
-        // 확인 처리한 뒤에도 도어락이 회수를 확인하지 않은 상태가 계속되면 다시 등록한다
-        monitor.runOnce()
-        assertThat(reviews().filter { it.status == ReviewStatus.OPEN }).hasSize(1)
+        // 운영자가 현장 조치를 마쳤으므로 같은 예약은 다시 등록하지 않는다 (코드 리뷰: 다시 열면 acknowledge가 쓸모없다).
+        // 경보 지표는 도어락이 회수를 확인할 때까지 계속 센다
+        clock.advance(Duration.ofMinutes(5))
+        val report = monitor.runOnce()
+        assertThat(reviews()).singleElement().satisfies({ assertThat(it.status).isEqualTo(ReviewStatus.RESOLVED) })
+        assertThat(report.queued).isZero()
+        assertThat(report.overAlert).isEqualTo(1)
+    }
+
+    @Test
+    fun `도어락 연동이 꺼져 있으면 회수 감시를 하지 않는다`() {
+        revokeWhileDoorlockDown()
+        clock.advance(Duration.ofMinutes(16))
+        val disabled = RevocationMonitor(
+            mongoTemplate, txRunner, reviewStore, clock, meterRegistry, DoorlockProperties(enabled = false),
+            alertAfter = Duration.ofMinutes(2), queueAfter = Duration.ofMinutes(15),
+        )
+
+        assertThat(disabled.runOnce()).isEqualTo(RevocationReport(0, 0, 0, 0, 0, 0))
+        assertThat(reviews()).isEmpty()
     }
 
     @Test

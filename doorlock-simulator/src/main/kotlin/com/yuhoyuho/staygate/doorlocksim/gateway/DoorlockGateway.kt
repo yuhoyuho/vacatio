@@ -171,7 +171,7 @@ class DoorlockGatewayController(
     fun snapshot(): ResponseEntity<List<CredentialEntry>> {
         val settings = faults.settings
         if (settings.outage) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build()
-        return when (faults.decide()) {
+        return when (faults.decideRead()) {
             DoorlockFault.FAIL -> ResponseEntity.internalServerError().build()
             DoorlockFault.TIMEOUT -> {
                 Thread.sleep(settings.timeoutDelayMs)

@@ -14,7 +14,8 @@ spring:
   task:
     scheduling:
       pool:
-        size: 4
+        # Phase 4에서 배정 워커·도어락 대사(HTTP)·회수 감시가 더해져 스케줄 작업이 11개다 → 오래 걸리는 작업이 겹쳐도 전달·디스패치가 밀리지 않게 8 (코드 리뷰)
+        size: 8
       thread-name-prefix: staygate-scheduling-
 
 server:

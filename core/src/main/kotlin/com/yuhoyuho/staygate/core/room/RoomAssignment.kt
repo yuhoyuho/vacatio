@@ -26,7 +26,9 @@ import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -111,6 +113,8 @@ class RoomAssignmentService(
                 val reservation = reservations.find(reservationId) ?: return@run
                 if (reservation.status != ReservationStatus.CONFIRMED) return@run
                 if (reviews.findOpen(reservationId, ReviewType.ROOM_ASSIGNMENT_FAILED) != null) return@run
+                // 운영자가 확인 처리한 예약은 다시 열지 않는다 (배정은 계속 다시 시도한다, 코드 리뷰)
+                if (reviews.wasAcknowledged(reservationId, ReviewType.ROOM_ASSIGNMENT_FAILED)) return@run
                 reviews.open(ReviewType.ROOM_ASSIGNMENT_FAILED, reservationId, reservation.channel, detail(reservation), now)
                 log.warn("객실 배정 실패, 운영자 큐 등록 reservationId={} roomTypeId={} checkIn={}", reservationId, reservation.roomTypeId, reservation.checkIn)
             }
@@ -142,7 +146,13 @@ class RoomAssignmentWorker(
     private val service: RoomAssignmentService,
     private val clock: Clock,
     @Value("\${staygate.rooms.assign-batch-size:500}") private val batchSize: Int,
+    @Value("\${staygate.rooms.assign-failure-backoff:1m}") private val failureBackoff: Duration = Duration.ofMinutes(1),
 ) {
+    /**
+     * 배정에 실패한(빈 객실 없음·오류) 예약 → 다시 시도할 시각. 실패한 예약이 체크인 순 배치의 앞자리를 계속 차지해
+     * 뒤의 예약이 배정되지 않는 일을 막는다 (코드 리뷰, ExpiryWorker의 failure-backoff와 같은 방식). 단일 인스턴스 MVP라 메모리에 둔다.
+     */
+    private val retryAt = ConcurrentHashMap<String, Instant>()
 
     @Scheduled(fixedDelayString = "\${staygate.rooms.assign-interval:10s}")
     fun scheduled() {
@@ -156,20 +166,28 @@ class RoomAssignmentWorker(
         val today = local.toLocalDate()
         // 00:05 전에는 어제까지 체크인한(밀린) 예약만 본다
         val lastCheckIn = if (local.toLocalTime() >= BATCH_TIME) today else today.minusDays(1)
+        retryAt.entries.removeIf { !it.value.isAfter(now) }
         val due = mongoTemplate.find(
             Query(
                 Criteria.where("status").`is`(ReservationStatus.CONFIRMED)
                     .and("checkIn").lte(StayDates.key(lastCheckIn))
-                    .and("checkOut").gt(StayDates.key(today)),
+                    .and("checkOut").gt(StayDates.key(today))
+                    .apply { if (retryAt.isNotEmpty()) and("_id").nin(retryAt.keys) },
             ).with(Sort.by("checkIn", "createdAt", "_id")).limit(batchSize),
             Reservation::class.java,
         )
         var assigned = 0
         due.forEach { reservation ->
-            try {
-                if (service.assign(reservation.reservationId, today, now) is AssignmentOutcome.Assigned) assigned++
+            val outcome = try {
+                service.assign(reservation.reservationId, today, now)
             } catch (e: Exception) {
-                log.error("객실 배정 중 오류 reservationId={}", reservation.reservationId, e)
+                log.error("객실 배정 중 오류, {} 뒤 다시 시도 reservationId={}", failureBackoff, reservation.reservationId, e)
+                null
+            }
+            when (outcome) {
+                is AssignmentOutcome.Assigned -> assigned++
+                AssignmentOutcome.NoRoom, null -> retryAt[reservation.reservationId] = now.plus(failureBackoff)
+                AssignmentOutcome.Skipped -> Unit
             }
         }
         return assigned
