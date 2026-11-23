@@ -65,6 +65,20 @@ class DoorlockConvergenceCheckTest {
     }
 
     @Test
+    fun `안전성 검사는 스냅샷 전에 읽은 도어락 상태로 판정한다 - 스냅샷 뒤 발급된 권한을 core가 모르는 권한으로 보지 않는다`() {
+        // 실험에서 찾은 거짓 양성: Mongo 스냅샷 → (그 사이 배정·발급·전달) → 도어락 조회 순서면 새 권한이 "core가 모르는 활성 권한"으로 보였다.
+        // 도어락을 먼저 읽으면, 거기 있는 권한은 그보다 먼저 커밋됐으므로 뒤의 스냅샷에 반드시 있다
+        credentials = "[${entry("a:r1", "ACTIVE", 1)},${entry("b:r2", "REVOKED", 2)}]"
+        val check = DoorlockSafetyCheck("http://localhost:${server.address.port}")
+        check.prepare()
+        credentials = "[${entry("a:r1", "ACTIVE", 1)},${entry("b:r2", "REVOKED", 2)},${entry("late:x", "ACTIVE", 1)}]" // 준비 뒤에 생긴 권한
+
+        val violations = SnapshotReader.read(TestMongo.client, TestMongo.DB) { check.run(it) }
+
+        assertThat(violations).isEmpty()
+    }
+
+    @Test
     fun `도어락이 core 기대 상태와 같으면 위반이 없다`() {
         credentials = "[${entry("a:r1", "ACTIVE", 1)},${entry("b:r2", "REVOKED", 2)}]"
 

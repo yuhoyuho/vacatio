@@ -161,11 +161,20 @@ class DoorlockSafetyCheck(simulatorBaseUrl: String) : Check {
     override val name = "doorlock-safety"
     private val client = DoorlockSimulatorClient(simulatorBaseUrl)
 
+    // 스냅샷 전에 읽은 도어락 상태 (prepare). 스냅샷 뒤에 읽으면 그 사이 발급·전달된 권한이 "core가 모르는 권한"으로 보인다 (Phase 4 실험에서 발견)
+    private var prepared: Pair<Map<String, Document>, Long>? = null
+
+    override fun prepare() {
+        prepared = client.credentials() to client.resurrections()
+    }
+
     override fun run(context: SnapshotContext): List<Violation> {
+        val (entries, resurrections) = prepared ?: (client.credentials() to client.resurrections())
+        prepared = null
         val core = context.documents(DoorlockSchema.CREDENTIALS).associateBy { it.getString("_id") }
         val violations = mutableListOf<Violation>()
-        client.resurrections().takeIf { it > 0 }?.let { violations += Violation("doorlock-resurrection", "doorlock", "되살아난 권한 ${it}건 (REVOKED → ACTIVE 적용)") }
-        client.credentials().forEach { (id, entry) ->
+        resurrections.takeIf { it > 0 }?.let { violations += Violation("doorlock-resurrection", "doorlock", "되살아난 권한 ${it}건 (REVOKED → ACTIVE 적용)") }
+        entries.forEach { (id, entry) ->
             val c = core[id]
             when {
                 c == null -> if (entry.getString("state") == "ACTIVE") violations += Violation("doorlock-window", id, "core가 모르는 활성 권한 deviceId=${entry.getString("deviceId")}")

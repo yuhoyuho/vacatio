@@ -7,6 +7,12 @@ package com.yuhoyuho.staygate.checker
 interface Check {
     val name: String
     fun run(context: SnapshotContext): List<Violation>
+
+    /**
+     * 스냅샷을 열기 **전에** 한 번 불린다. Mongo 밖의 상태(시뮬레이터)를 스냅샷보다 먼저 읽어야 판정이 맞는 검사가 쓴다
+     * (도어락 안전성: 도어락에 있는 권한은 그보다 먼저 커밋됐으므로 뒤에 연 스냅샷에 반드시 있다).
+     */
+    fun prepare() {}
 }
 
 /** @property key 위반 위치 (예: `roomTypeId/date`) */
