@@ -1,11 +1,14 @@
 package com.yuhoyuho.staygate.core.pricing
 
+import com.mongodb.client.MongoClient
+import com.yuhoyuho.staygate.checker.priceChecks
 import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.inventory.InventoryDay
 import com.yuhoyuho.staygate.core.quote.RateSource
 import com.yuhoyuho.staygate.core.quote.RateVersion
 import com.yuhoyuho.staygate.core.support.Fixtures
+import com.yuhoyuho.staygate.core.support.IndependentChecker
 import com.yuhoyuho.staygate.core.support.IntegrationTest
 import com.yuhoyuho.staygate.core.support.IntegrationTestBase
 import org.assertj.core.api.Assertions.assertThat
@@ -30,6 +33,7 @@ class PricingRestartTest(
     @Autowired private val runner: PricingRunner,
     @Autowired private val faults: PricingFaults,
     @Autowired private val fx: Fixtures,
+    @Autowired private val mongoClient: MongoClient,
 ) : IntegrationTestBase() {
 
     private val runDate = LocalDate.of(2026, 12, 1)
@@ -58,6 +62,10 @@ class PricingRestartTest(
             assertThat(it.version).isEqualTo(2)
             assertThat(it.pricingRunKey).isEqualTo("2026-12-01#t1")
         }
+        // 마지막 판정은 독립 검사기 (재고 카운터는 직접 만든 값이라 가격 검사만 본다)
+        val report = IndependentChecker.run(mongoClient, mongoTemplate, priceChecks)
+        report.violations.forEach { println("VIOLATION [${it.check}] ${it.key}: ${it.detail}") }
+        assertThat(report.violations).isEmpty()
     }
 
     @Test
@@ -98,6 +106,18 @@ class PricingRestartTest(
         val restarted = runner.run(runDate, trigger = "t1", horizonDays = days)
 
         assertThat(restarted.status).isEqualTo(BatchStatus.COMPLETED)
+        assertExactlyOneVersionPerDay()
+    }
+
+    @Test
+    fun `쓰기 충돌 같은 일시적 실패는 실행기가 같은 파라미터로 스스로 재시작해 끝낸다`() {
+        faults.armTransient(120)
+
+        val run = runner.run(runDate, trigger = "t1", horizonDays = days)
+
+        assertThat(run.status).isEqualTo(BatchStatus.COMPLETED)
+        assertThat(run.readCount).isEqualTo((expected - 100).toLong()) // 재시작 실행은 커밋된 100건 뒤부터
+        assertThat(runner.recent(limit = 10).map { it.status }).containsExactly(BatchStatus.COMPLETED, BatchStatus.FAILED)
         assertExactlyOneVersionPerDay()
     }
 

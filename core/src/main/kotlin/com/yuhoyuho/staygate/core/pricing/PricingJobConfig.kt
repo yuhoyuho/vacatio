@@ -5,6 +5,7 @@ import com.yuhoyuho.staygate.core.inventory.InventoryDay
 import com.yuhoyuho.staygate.core.inventory.StayDates
 import com.yuhoyuho.staygate.core.quote.RateOperations
 import com.yuhoyuho.staygate.core.quote.RateSource
+import com.mongodb.MongoException
 import org.bson.Document
 import org.slf4j.LoggerFactory
 import org.springframework.batch.core.configuration.annotation.StepScope
@@ -21,10 +22,7 @@ import org.springframework.batch.infrastructure.item.data.builder.MongoCursorIte
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import org.springframework.dao.DuplicateKeyException
-import org.springframework.dao.TransientDataAccessException
 import org.springframework.data.domain.Sort
-import org.springframework.data.mongodb.UncategorizedMongoDbException
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.data.mongodb.core.query.Criteria
 import org.springframework.data.mongodb.core.query.Query
@@ -92,12 +90,26 @@ class InjectedPricingFailure(message: String) : RuntimeException(message)
 class PricingFaults(@Value("\${staygate.pricing.fault.fail-after-items:0}") failAfterItems: Int) {
     private val remaining = AtomicInteger(failAfterItems)
 
-    fun arm(failAfterItems: Int) = remaining.set(failAfterItems)
+    @Volatile private var transient = false
+
+    /** [failAfterItems]건 뒤 재시작해야만 끝나는 실패(프로세스 장애 흉내). */
+    fun arm(failAfterItems: Int) {
+        transient = false
+        remaining.set(failAfterItems)
+    }
+
+    /** [failAfterItems]건 뒤 Mongo 쓰기 충돌과 같은 일시적 실패(TransientTransactionError 라벨). 실행기가 스스로 재시작해야 한다. */
+    fun armTransient(failAfterItems: Int) {
+        transient = true
+        remaining.set(failAfterItems)
+    }
 
     /** 한 건을 쓴 뒤 부른다. 남은 건수가 0이 되는 순간 한 번 실패한다. */
     fun afterWrite() {
         if (remaining.get() <= 0) return
-        if (remaining.decrementAndGet() == 0) throw InjectedPricingFailure("주입한 가격 배치 실패 (fail-after-items)")
+        if (remaining.decrementAndGet() != 0) return
+        if (!transient) throw InjectedPricingFailure("주입한 가격 배치 실패 (fail-after-items)")
+        throw MongoException(112, "주입한 쓰기 충돌 (WriteConflict)").apply { addLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL) }
     }
 }
 
@@ -129,7 +141,8 @@ open class PricingProcessor(
 
 /**
  * 청크 트랜잭션 안에서 BATCH 버전을 추가한다 (ADR 0014 P-2·P-5). 같은 실행 키가 이미 있으면 쓰지 않는다.
- * 버전 번호 충돌·쓰기 충돌은 잡지 않는다 → 트랜잭션이 abort되고 스텝의 청크 재시도가 처음부터 다시 한다.
+ * 버전 번호 충돌·쓰기 충돌은 잡지 않는다 → 트랜잭션이 abort되고 스텝이 FAILED로 끝난다. PricingRunner가 같은 파라미터로
+ * 재시작하면 커밋된 위치부터 새 트랜잭션으로 이어 간다 (ADR 0014 P-5 개정).
  */
 class PricingWriter(private val rates: RateOperations, private val faults: PricingFaults) : ItemWriter<PriceDecision> {
 
@@ -193,9 +206,8 @@ class PricingJobConfig {
         .reader(pricingReader)
         .processor(pricingProcessor)
         .writer(pricingWriter)
-        .faultTolerant()
-        .retry(DuplicateKeyException::class.java, TransientDataAccessException::class.java, UncategorizedMongoDbException::class.java)
-        .retryLimit(3)
+        // 청크 재시도(faultTolerant().retry)는 쓰지 않는다: Batch 6은 abort된 같은 트랜잭션 안에서 쓰기만 다시 시도해
+        // Mongo 쓰기 충돌에서 항상 소진된다 (Phase 5 TS). 일시적 실패는 PricingRunner가 같은 파라미터로 재시작한다
         .build()
 
     @Bean

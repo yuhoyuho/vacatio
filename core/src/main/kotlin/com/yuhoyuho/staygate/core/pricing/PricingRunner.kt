@@ -3,6 +3,8 @@ package com.yuhoyuho.staygate.core.pricing
 import com.yuhoyuho.staygate.core.common.error.ErrorCode
 import com.yuhoyuho.staygate.core.common.error.StayGateException
 import com.yuhoyuho.staygate.core.common.time.PROPERTY_ZONE
+import com.yuhoyuho.staygate.core.common.tx.TxRunner
+import com.yuhoyuho.staygate.core.common.tx.hasMongoLabel
 import io.micrometer.core.instrument.MeterRegistry
 import org.slf4j.LoggerFactory
 import org.springframework.batch.core.BatchStatus
@@ -17,11 +19,13 @@ import org.springframework.batch.core.repository.JobRepository
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.event.ApplicationReadyEvent
 import org.springframework.context.event.EventListener
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
 import java.time.Clock
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -103,12 +107,15 @@ class PricingRunner(
     fun run(params: JobParameters): PricingRunView {
         checkStartable(params)
         PricingBatchSchema.ensureSequences(mongoTemplate)
-        val execution = try {
-            jobOperator.start(dailyPricingJob, params)
-        } catch (e: JobInstanceAlreadyCompleteException) {
-            throw alreadyCompleted(params)
-        } catch (e: JobExecutionAlreadyRunningException) {
-            throw inProgress(params)
+        var execution = start(params)
+        var restarts = 0
+        // 쓰기 충돌·버전 번호 충돌로 실패하면 같은 파라미터로 재시작한다 → 커밋된 위치부터 새 트랜잭션 (ADR 0014 P-5 개정)
+        while (execution.status == BatchStatus.FAILED && restarts < MAX_AUTO_RESTARTS && execution.allFailureExceptions.any(::isTransient)) {
+            restarts++
+            meterRegistry.counter("staygate.pricing.auto.restarts").increment()
+            log.info("가격 배치 일시적 실패 → 재시작 {}/{} runKey={}", restarts, MAX_AUTO_RESTARTS, params.runKey())
+            Thread.sleep(RESTART_BACKOFF.multipliedBy(restarts.toLong()))
+            execution = start(params)
         }
         val view = PricingRunView.of(execution)
         meterRegistry.counter("staygate.pricing.runs", "status", view.status.name.lowercase()).increment()
@@ -121,6 +128,19 @@ class PricingRunner(
         }
         return view
     }
+
+    private fun start(params: JobParameters): JobExecution = try {
+        jobOperator.start(dailyPricingJob, params)
+    } catch (e: JobInstanceAlreadyCompleteException) {
+        throw alreadyCompleted(params)
+    } catch (e: JobExecutionAlreadyRunningException) {
+        throw inProgress(params)
+    }
+
+    /** 다시 하면 성공할 수 있는 실패: Mongo TransientTransactionError(WriteConflict 등) 또는 동시 추가로 인한 버전 번호 충돌. */
+    private fun isTransient(e: Throwable): Boolean =
+        e.hasMongoLabel(TxRunner.TRANSIENT_TRANSACTION_ERROR) ||
+            generateSequence(e) { it.cause.takeIf { c -> c !== it } }.any { it is DuplicateKeyException }
 
     /** 최근 실행 (실행 id 내림차순). 실행 키 하나에 재시작으로 실행이 여러 개면 모두 나온다. */
     fun recent(limit: Int): List<PricingRunView> =
@@ -168,6 +188,8 @@ class PricingRunner(
         const val SCHEDULED = "scheduled"
         private const val MAX_HORIZON_DAYS = 366
         private const val MAX_LIMIT = 100
+        private const val MAX_AUTO_RESTARTS = 3
+        private val RESTART_BACKOFF: Duration = Duration.ofMillis(50)
         private val log = LoggerFactory.getLogger(PricingRunner::class.java)
     }
 }

@@ -50,7 +50,10 @@ PLAN 6절의 Phase 5 검증 항목은 두 가지다.
 5. **(P-5) 청크 쓰기와 스텝 메타데이터를 같은 Mongo 트랜잭션으로 묶는다.**
    - 앱의 트랜잭션 관리자를 쓰고, MongoTemplate 쓰기가 청크 트랜잭션에 참여한다.
    - 청크가 커밋되면 그 버전과 읽은 위치가 함께 남는다. 실패한 청크는 둘 다 남지 않는다. 재시작은 커밋된 위치부터 이어 간다.
-   - 쓰기 충돌·버전 충돌은 청크를 최대 3회 다시 실행한다.
+   - ~~쓰기 충돌·버전 충돌은 청크를 최대 3회 다시 실행한다.~~ → **개정(2026-11-28, R5 실험에서 발견):** Batch 6의 청크 재시도(`faultTolerant().retry`)는 청크를 새 트랜잭션으로 다시 돌리지 않는다. abort된 같은 트랜잭션 안에서 쓰기만 다시 시도해서, Mongo WriteConflict에서는 항상 소진된다 (`Retry policy for operation 'Retryable write operation' exhausted`).
+     - 그래서 청크 재시도를 쓰지 않는다.
+     - 일시적 실패(TransientTransactionError 라벨, 버전 번호 DuplicateKey)로 실행이 FAILED가 되면 `PricingRunner`가 같은 파라미터로 최대 3회 재시작한다 (50ms × 회차 대기).
+     - 재시작은 커밋된 위치부터 새 트랜잭션으로 이어 가는, R4에서 검증한 경로다. 재시작마다 실행 이력이 남는다 (FAILED → COMPLETED).
    - P-1 인덱스는 이 원자성이 깨지는 경우(재시작 위치 오판, 다른 실행의 같은 키)를 막는 마지막 장치다.
 6. **(P-6) 메타데이터 스키마는 Boot 초기화기를 끄고(`schema.initialize=false`) 앱이 멱등으로 만든다.**
    - `BATCH_JOB_INSTANCE`, `BATCH_JOB_EXECUTION`, `BATCH_STEP_EXECUTION`, `BATCH_SEQUENCES`는 `CollectionSpec`으로 만든다.
@@ -81,6 +84,7 @@ PLAN 6절의 Phase 5 검증 항목은 두 가지다.
 | 버전 번호를 결정적으로 정함 (예: 실행 키 → 버전) | 운영자 변경과 배치가 같은 날짜에 섞이면 번호 체계가 둘로 갈린다. "가장 높은 버전 = 현재"라는 Phase 1 규칙을 유지할 수 없다. |
 | 기존 버전의 가격을 갱신 | PLAN 5.6(추가만)을 어긴다. 견적이 가리키는 버전의 가격이 바뀌어 스냅샷 대조가 불가능해진다. |
 | Boot `schema.initialize=true` 사용 | jar 확인 결과 존재 여부를 보지 않고 `create`를 실행해 재기동에 실패한다. |
+| Batch 청크 재시도(`faultTolerant().retry`)로 쓰기 충돌 처리 | Batch 6은 abort된 같은 Mongo 트랜잭션 안에서 다시 써서 항상 실패한다 (개정 P-5). |
 | 청크 트랜잭션 없이 실행 키 인덱스로만 멱등 처리 | 중복은 막지만, 재시작 위치가 커밋된 쓰기와 어긋날 수 있다. 원자성과 인덱스를 함께 두면 둘 중 하나가 깨져도 결과가 같다. |
 | 기준가를 시드(버전 1)로 고정 | 운영자가 바꾼 가격을 다음 배치가 무시한다. |
 | Spring Batch 대신 `@Scheduled` 루프 | PLAN이 Spring Batch 잡과 재시작 검증을 요구한다. 재시작 위치·실행 이력을 직접 만들어야 한다. |
