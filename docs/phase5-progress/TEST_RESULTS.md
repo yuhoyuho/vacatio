@@ -20,6 +20,7 @@
 | 2026-11-28 | R7 | pricing 시행착오 | ① `$runs회` bash 변수 이름에 한글 바이트가 붙음 → `${}` ② 이전 실행의 Redis 멱등 캐시 → 실행별 키 + FLUSHALL ③ 결정적 분포로 매진 20 → 재고 120 ④ 자동 재시작 사이 FAILED를 최종으로 읽음 → 2초 뒤 재확인 ⑤ 18080을 다른 로컬 앱(Ock backend)이 사용 → CORE_PORT=18180 ⑥ k6 → 호스트 dial timeout → 연결 실패 재전송 |
 | 2026-11-28 | R7 | pricing ×5 (CORE_PORT=18180) | PASS: 500/500, 예약 뒤 가격 변경 457~500, 배치 7~38회, 자동 재시작 0~1, 검사기 위반 0 |
 | 2026-11-28 | R7 | PricingJobTest (스케줄 경로 추가) | 8/8 |
+| 2026-11-28 | 마감 | 전체 빌드 `cleanTest build --no-build-cache` | 469 tests, skip 0, fail 0 |
 
 ## 트러블 슈팅
 - **Batch 6.0.6 Mongo `JobRepository.getJobExecutions`가 같은 스텝 실행을 두 번 붙임**

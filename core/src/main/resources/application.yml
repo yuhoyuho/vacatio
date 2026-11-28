@@ -44,6 +44,7 @@ staygate:
   admin:
     token: ${STAYGATE_ADMIN_TOKEN:dev-only-admin-token}
   # 점유율 가격 배치 (ADR 0014 P-3·P-4·P-9). fault·item-delay는 실험용 장애 주입이고 기본은 꺼짐
+  # item-delay × chunk-size는 청크 트랜잭션 하나의 길이다 → Mongo 트랜잭션 수명(기본 60초)보다 짧아야 한다
   pricing:
     cron: "0 10 0 * * *"
     tiers: "0:1.00,0.5:1.15,0.8:1.30"
