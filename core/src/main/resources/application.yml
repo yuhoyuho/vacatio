@@ -11,6 +11,15 @@ spring:
       port: 6379
   # @Scheduled 작업(디스패처·전달 워커·만료 워커·대사·게이지)이 기본 스레드 1개를 나눠 쓰면 디스패처가 도는 동안
   # 나머지가 모두 밀린다 (Phase 2 첫 실험에서 확인). 전달 HTTP는 채널별 실행기에서 따로 돈다.
+  # Spring Batch (ADR 0014 P-6): Mongo JobRepository. 메타데이터 스키마는 앱이 멱등으로 만든다 (Boot 초기화기는 재기동 시 실패).
+  # 앱 시작 시 잡을 실행하지 않는다 → 스케줄(00:10)과 운영자 API로만 돈다.
+  batch:
+    job:
+      enabled: false
+    data:
+      mongodb:
+        schema:
+          initialize: false
   task:
     scheduling:
       pool:
@@ -34,6 +43,15 @@ staygate:
   # 운영자 API(/admin) 토큰 (ADR 0012-10). 개발용 기본값, 실험·배포는 환경변수로 덮는다
   admin:
     token: ${STAYGATE_ADMIN_TOKEN:dev-only-admin-token}
+  # 점유율 가격 배치 (ADR 0014 P-3·P-4·P-9). fault·item-delay는 실험용 장애 주입이고 기본은 꺼짐
+  pricing:
+    cron: "0 10 0 * * *"
+    tiers: "0:1.00,0.5:1.15,0.8:1.30"
+    horizon-days: 30
+    chunk-size: 50
+    item-delay: 0ms
+    fault:
+      fail-after-items: 0
   # 도어락 게이트웨이 (ADR 0013-8). 비밀키는 실험·운영에서 환경변수로 덮는다
   doorlock:
     base-url: ${STAYGATE_DOORLOCK_BASE_URL:http://localhost:8082}
