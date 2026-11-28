@@ -82,6 +82,10 @@ class PricingRunner(
     private val clock: Clock,
 ) {
 
+    init {
+        meterRegistry.counter("staygate.pricing.auto.restarts") // 재시작이 없어도 0으로 내보낸다
+    }
+
     fun parameters(runDate: LocalDate, trigger: String, horizonDays: Int): JobParameters {
         require(trigger.isNotBlank() && '#' !in trigger) { "trigger는 비어 있거나 '#'을 포함할 수 없습니다: $trigger" }
         require(horizonDays in 1..MAX_HORIZON_DAYS) { "horizonDays는 1~$MAX_HORIZON_DAYS 입니다: $horizonDays" }

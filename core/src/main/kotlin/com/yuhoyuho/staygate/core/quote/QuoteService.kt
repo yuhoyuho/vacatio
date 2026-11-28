@@ -19,6 +19,8 @@ import org.springframework.data.mongodb.core.query.Criteria
 import org.springframework.data.mongodb.core.query.Query
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
+import org.springframework.transaction.support.TransactionSynchronization
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -56,6 +58,11 @@ internal const val RUN_KEY_INDEX = "room_type_date_run_key"
  */
 @Component
 class RateOperations(private val mongoTemplate: MongoTemplate, private val clock: Clock, private val meterRegistry: MeterRegistry) {
+
+    init {
+        // 충돌이 한 번도 없어도 0으로 내보낸다 (대시보드가 "데이터 없음" 대신 0을 보이게)
+        meterRegistry.counter("staygate.rates.version.conflicts")
+    }
 
     fun seed(roomTypeId: String, date: LocalDate, price: Long, version: Int = 1, effectiveFrom: Instant = Instant.EPOCH): RateVersion =
         mongoTemplate.insert(RateVersion(roomTypeId = roomTypeId, date = StayDates.key(date), price = price, version = version, effectiveFrom = effectiveFrom))
@@ -95,8 +102,20 @@ class RateOperations(private val mongoTemplate: MongoTemplate, private val clock
                 source = source, pricingRunKey = pricingRunKey, createdAt = now,
             ),
         )
-        meterRegistry.counter("staygate.rates.versions.created", "source", source.name.lowercase()).increment()
+        countCreated(source)
         return created
+    }
+
+    /**
+     * 트랜잭션 안(배치 청크)에서는 커밋된 뒤에만 센다 → 롤백된 추가는 지표에 남지 않는다.
+     * 이름에 `created`를 쓰지 않는다: Prometheus 클라이언트가 `_created`를 예약 접미사로 보고 떼어 낸다 (Phase 5 TS).
+     */
+    private fun countCreated(source: RateSource) {
+        val increment = { meterRegistry.counter("staygate.rates.versions.appended", "source", source.name.lowercase()).increment() }
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return increment()
+        TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
+            override fun afterCommit() = increment()
+        })
     }
 
     /** 기준가 (ADR 0014 P-3): 적용이 시작된 SEED·MANUAL 버전 중 가장 높은 버전. */
