@@ -9,13 +9,13 @@
 | R2 | Spring Batch Mongo JobRepository, 멱등 메타데이터 스키마, STARTED 실행 recover | DONE | (R3과 한 커밋: 잡 없이는 설정을 검증할 수 없음) | 아래 R3 |
 | R3 | 점유율 가격 공식, dailyPricingJob (reader·processor·writer) | DONE | (다음 커밋) | PricingPolicy 4 + PricingJobTest 7 |
 | R4 | 청크 실패 후 재시작 → 버전 중복 0 | DONE | (다음 커밋) | PricingRestartTest 3, 전체 452 skip 0 |
-| R5 | 배치 중 예약 500건 → 스냅샷 = 견적 100% | TODO | - | - |
-| R6 | 검사기 PriceSnapshotChecks | TODO | - | - |
+| R5 | 배치 중 예약 500건 → 스냅샷 = 견적 100% | DONE | (다음 커밋) | ×5 통과, 500/500, 검사기 위반 0. 청크 재시도 결함 발견 → 실행기 재시작 (ADR 0014 P-5 개정) |
+| R6 | 검사기 PriceSnapshotChecks | DONE | (다음 커밋, R5보다 먼저) | checker 58 |
 | R7 | 운영자 실행 API·스케줄, 지표·Grafana, 실험 스크립트, 리포트 06, README | TODO | - | - |
 | 마감 | 코드 리뷰·반복 테스트·PR | TODO | - | - |
 
 ## 현재 작업
-R5
+R7
 
 ## 다음 작업
-R6
+마감
