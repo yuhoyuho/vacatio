@@ -189,7 +189,10 @@ if [ "$mode" = pricing ]; then
         if (r.priceSnapshot.nightlyPrices.some(p => cur[r.roomTypeId + '|' + p.date]._id.toHexString() !== p.rateVersionId)) rep++; });
       print([n, rep, db.rate_versions.countDocuments({source: 'BATCH'})].join(' '));" | tail -1)"
     restarts=$(metric_sum staygate_pricing_auto_restarts_total '')
-    k6_field() { grep -o "\"$1\": *[0-9]*" "$out/k6-summary.json" 2>/dev/null | grep -o '[0-9]*$' || echo 0; }
+    # k6 요약은 표준 출력의 "k6 summary" 줄에서 읽는다. CI(Linux)의 k6 컨테이너는 마운트한 /out에 쓸 권한이 없어 요약 파일이 생기지 않는다
+    # (permission denied → 예전에는 모든 값을 0으로 읽었다). 요약 줄이 없으면 판정 불가로 실패한다
+    grep -q 'k6 summary' "$out/k6.log" || fail "k6 요약 줄이 없습니다 ($out/k6.log)"
+    k6_field() { grep -m1 'k6 summary' "$out/k6.log" | grep -o "\"$1\": *[0-9]*" | grep -o '[0-9]*$'; }
     curl -fs "$core/actuator/prometheus" > "$out/core-metrics.txt" || true
     cat > "$out/result.json" <<EOF
 {

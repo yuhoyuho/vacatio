@@ -21,6 +21,11 @@
 | 2026-11-28 | R7 | pricing ×5 (CORE_PORT=18180) | PASS: 500/500, 예약 뒤 가격 변경 457~500, 배치 7~38회, 자동 재시작 0~1, 검사기 위반 0 |
 | 2026-11-28 | R7 | PricingJobTest (스케줄 경로 추가) | 8/8 |
 | 2026-11-28 | 마감 | 전체 빌드 `cleanTest build --no-build-cache` | 469 tests, skip 0, fail 0 |
+| 2026-11-28 | PR #6 CI 1차 | build·infra | FAIL ① PricingDuringBookingTest: 배치 실행 1회가 재시작 3회 모두 WriteConflict로 FAILED ② pricing 실험: k6 요약 파일 permission denied → 확정 0으로 읽음 |
+| 2026-11-28 | CI 수정 | 재현 테스트(스냅샷 뒤 커밋 → 청크 안 추가) | 수정 전 WriteConflict로 실패 확인 → 최고 버전을 최신 커밋 값으로 읽게 고친 뒤 통과 |
+| 2026-11-28 | CI 수정 | PricingDuringBookingTest ×5 | 5/5, 자동 재시작 매회 0 (수정 전 1~2) |
+| 2026-11-28 | CI 수정 | 실험 pricing ×2·pricing-crash ×1·doorlock 축소판(200건) | 모두 PASS. 도어락은 macOS용 date 분기·변수 중괄호 수정 후, 다른 로컬 앱이 8082를 써서 DOORLOCK_PORT=18182 |
+| 2026-11-28 | CI 수정 | 전체 빌드 | 470 tests, skip 0, fail 0 |
 
 ## 트러블 슈팅
 - **Batch 6.0.6 Mongo `JobRepository.getJobExecutions`가 같은 스텝 실행을 두 번 붙임**
@@ -37,4 +42,12 @@
   - 가설과 확인: 재시도가 청크를 새 트랜잭션으로 다시 돌린다면 3회 연속 충돌은 드물다. 그런데 매번 소진됐다 → 재시도가 abort된 같은 트랜잭션 안에서 쓰기만 다시 함
   - 해결: 청크 재시도를 제거하고, 일시적 실패로 FAILED면 실행기가 같은 파라미터로 재시작 (ADR 0014 P-5 개정). 결정적 재현 테스트 추가 (armTransient)
   - 교훈: 프레임워크 재시도가 "어느 경계에서" 다시 하는지 확인해야 한다. Mongo 트랜잭션은 오류 하나로 전체가 abort된다
+- **청크 트랜잭션 스냅샷으로 최고 버전을 읽어 운영자 변경에 계속 밀림 (CI)**
+  - 증상: `가격 배치 일시적 실패 → 재시작 3/3` 뒤 FAILED, `FatalStepExecutionException: Unable to process chunk` ← WriteConflict
+  - 원인: 청크 트랜잭션의 스냅샷은 시작 시점이다. 느린 러너에서 청크가 1.5초 걸리는 동안 커밋된 운영자 버전과 같은 번호를 쓴다
+  - 확인: 트랜잭션 안에서 먼저 읽고 → 다른 스레드가 커밋 → 트랜잭션 안에서 추가하는 결정적 테스트가 WriteConflict로 실패
+  - 해결: 최고 버전은 세션에 묶이지 않는 MongoTemplate으로 읽는다 (ADR 0014 P-2 개정)
+  - 교훈: 스냅샷 격리에서 "읽고 +1 해서 쓰기"는 트랜잭션이 길수록 충돌 창이 넓어진다. 번호는 최신 커밋 값으로 정하고, 중복은 인덱스에 맡긴다
+- **CI k6 컨테이너가 /out에 못 씀** → 요약은 표준 출력 줄에서 읽음. Phase 4 도어락 CI 결과의 생명주기 수치가 0이던 원인도 같다
+- **macOS 로컬에서 기존 실험 스크립트가 바로 끝남**: GNU `date -d` 전용, bash 3.2에서 `$var한글`이 변수 이름으로 읽힘 → BSD 분기·`${}`
 

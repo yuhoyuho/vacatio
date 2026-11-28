@@ -35,7 +35,8 @@ sim_port="${SIM_PORT:-8081}"
 doorlock_port="${DOORLOCK_PORT:-8082}"
 k6_image="${K6_IMAGE:-grafana/k6:0.54.0}"
 # 숙소 시간대(Asia/Seoul, UTC+9 고정) 오늘. Git Bash에 시간대 DB가 없을 수 있어 UTC에 9시간을 더한다
-today="$(date -u -d '+9 hours' +%F)"
+# GNU date(-d, Linux·Git Bash)와 BSD date(-v, macOS) 모두 지원
+if date -u -d '+9 hours' +%F >/dev/null 2>&1; then today="$(date -u -d '+9 hours' +%F)"; else today="$(date -u -v+9H +%F)"; fi
 
 run="$(date +%Y%m%d-%H%M%S)"
 out="$root/build/experiments/doorlock/$mode-$run"
@@ -166,7 +167,7 @@ case "$mode" in
 esac
 scrape_buckets > "$out/buckets-before.txt"
 
-log "k6 시작 ($k6_image): 예약 $reservations건 생명주기"
+log "k6 시작 ($k6_image): 예약 ${reservations}건 생명주기"
 MSYS_NO_PATHCONV=1 docker run --rm --add-host=host.docker.internal:host-gateway \
     -v "$(hostpath "$root/scripts/k6"):/scripts:ro" -v "$(hostpath "$out"):/out" \
     -e CORE_URL="http://host.docker.internal:$core_port" -e ROOM_TYPES="$types" -e TODAY="$today" -e ADMIN_TOKEN="$admin_token" \
@@ -264,7 +265,10 @@ doorlock_stats="$(curl -fs "$doorlock/admin/stats")"
 echo "$doorlock_stats" > "$out/doorlock-stats.json"
 resurrections=$(echo "$doorlock_stats" | grep -o '"resurrections":[0-9]*' | cut -d: -f2)
 dup_applies=$(echo "$doorlock_stats" | grep -o '"duplicateApplies":[0-9]*' | cut -d: -f2)
-k6_field() { grep -o "\"$1\": *[0-9]*" "$out/k6-summary.json" 2>/dev/null | grep -o '[0-9]*$' || echo 0; }
+# k6 요약은 표준 출력의 "k6 summary" 줄에서 읽는다. CI(Linux)의 k6 컨테이너는 마운트한 /out에 쓸 권한이 없어 요약 파일이 생기지 않는다
+# (permission denied → 예전에는 모든 값을 0으로 읽었다). 요약 줄이 없으면 판정 불가로 실패한다
+grep -q 'k6 summary' "$out/k6.log" || fail "k6 요약 줄이 없습니다 ($out/k6.log)"
+k6_field() { grep -m1 'k6 summary' "$out/k6.log" | grep -o "\"$1\": *[0-9]*" | grep -o '[0-9]*$'; }
 curl -fs "$core/actuator/prometheus" > "$out/core-metrics.txt" || true
 
 cat > "$out/result.json" <<EOF
@@ -290,9 +294,9 @@ EOF
 tee -a "$out/run.log" < "$out/result.json"
 
 # 판정: 안전성은 모든 실행에서 0, 최종 수렴은 필수. 진행성 수치는 기록 (목표 대비는 리포트에 적는다)
-[ "$safety_samples" -eq 0 ] || fail "트래픽·장애 중 안전성 위반 표본 $safety_samples개 (safety-violation-*.txt)"
-[ "${resurrections:-0}" -eq 0 ] || fail "되살아난 권한 $resurrections건"
-[ "${dup_applies:-0}" -eq 0 ] || fail "도어락 중복 적용 $dup_applies건"
+[ "$safety_samples" -eq 0 ] || fail "트래픽·장애 중 안전성 위반 표본 ${safety_samples}개 (safety-violation-*.txt)"
+[ "${resurrections:-0}" -eq 0 ] || fail "되살아난 권한 ${resurrections}건"
+[ "${dup_applies:-0}" -eq 0 ] || fail "도어락 중복 적용 ${dup_applies}건"
 [ "$final_code" -eq 0 ] || fail "최종 검사기 위반(또는 판정 불가 $final_code): $(violations_by_check "$out/checker-final.txt")"
 [ -n "$converged" ] || fail "장애 해제 후 ${converge_limit}초 안에 도어락이 수렴하지 않았습니다"
 [ "$(k6_field assignTimeouts)" -eq 0 ] || fail "배정 대기 시간 초과 $(k6_field assignTimeouts)건"

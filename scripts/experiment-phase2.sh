@@ -181,7 +181,7 @@ fi
 
 rooms=""
 for i in $(seq 1 "$room_count"); do rooms="${rooms:+$rooms,}exp-$run-rt$i"; done
-log "재고·요금 시드: 객실 타입 $room_count개 × $days일 × 재고 $total ($start_date부터)"
+log "재고·요금 시드: 객실 타입 ${room_count}개 × ${days}일 × 재고 $total (${start_date}부터)"
 mongo_eval "
   const rooms = '$rooms'.split(',');
   const start = new Date('${start_date}T00:00:00Z');
@@ -364,16 +364,16 @@ tee -a "$out/run.log" < "$out/mongo-commands.txt"
 
 # 판정
 [ "$final_code" -eq 0 ] || fail "최종 검사기 위반(또는 판정 불가 $final_code): $(violations_by_check "$out/checker-final.txt")"
-[ "$over_samples" -eq 0 ] || fail "트래픽 중 초과 확정 표본 $over_samples개"
+[ "$over_samples" -eq 0 ] || fail "트래픽 중 초과 확정 표본 ${over_samples}개"
 [ -n "$converged" ] || fail "장애·트래픽 종료 후 ${converge_limit}초 안에 채널 재고가 수렴하지 않았습니다"
-[ "$dup_applies" -eq 0 ] || fail "시뮬레이터 중복 적용 $dup_applies건"
+[ "$dup_applies" -eq 0 ] || fail "시뮬레이터 중복 적용 ${dup_applies}건"
 [ "$k6_code" -eq 0 ] || fail "k6 실패 (이상 신호 또는 실행 오류, 종료 코드 $k6_code)"
 case "$mode" in
     modelb)
         # 모델 B는 초과 판매를 막지 못한다. 보장은 "모든 외부 판매를 받아 중앙 재고는 넘치지 않고, 확보 못 한 건은 빠짐없이 PENDING_REVIEW"
-        [ "$mb_failed" -eq 0 ] || fail "채널이 끝내 보내지 못한 웹훅 $mb_failed건"
-        [ "$mb_states" -eq "$mb_sold" ] || fail "외부 판매 $mb_sold건 중 core에 기록된 외부 상태 $mb_states건 (누락)"
-        [ "$mb_undetected" -eq 0 ] || fail "외부 확정인데 예약이 없는 외부 상태 $mb_undetected건 (미탐지)"
+        [ "$mb_failed" -eq 0 ] || fail "채널이 끝내 보내지 못한 웹훅 ${mb_failed}건"
+        [ "$mb_states" -eq "$mb_sold" ] || fail "외부 판매 ${mb_sold}건 중 core에 기록된 외부 상태 ${mb_states}건 (누락)"
+        [ "$mb_undetected" -eq 0 ] || fail "외부 확정인데 예약이 없는 외부 상태 ${mb_undetected}건 (미탐지)"
         [ "$mb_conflicts" -gt 0 ] || log "주의: 이번 실행에서는 확보 실패(초과 판매)가 재현되지 않았다 (탐지 0건)" ;;
     normal)
         echo "$p95" | grep -oE 'all=[0-9.]+' | awk -F= '{exit !($2 < 2)}' || fail "정상 시 전파 p95가 2초 이상: $p95" ;;

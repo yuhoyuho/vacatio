@@ -75,5 +75,6 @@ export default function () {
 export function handleSummary(data) {
   const v = (name) => (data.metrics[name] ? data.metrics[name].values.count : 0);
   const summary = { confirmed: v('confirmed'), soldOut: v('sold_out'), client503Retries: v('client_503_retries'), clientNetworkRetries: v('client_network_retries'), bookingErrors: v('booking_errors') };
-  return { '/out/k6-summary.json': JSON.stringify(summary, null, 2), stdout: `k6 summary ${JSON.stringify(summary)}\n` };
+  // 실험 스크립트는 이 stdout 줄을 읽는다 (CI의 k6 컨테이너는 /out에 쓸 수 없다)
+  return { stdout: `k6 summary ${JSON.stringify(summary)}\n` };
 }

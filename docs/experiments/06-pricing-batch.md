@@ -72,9 +72,15 @@
    - 배치와 운영자 변경이 겹치자 `Retry policy for operation 'Retryable write operation' exhausted`로 실행이 FAILED가 됐다.
    - Batch 6은 청크를 새 트랜잭션으로 다시 돌리지 않고, abort된 같은 트랜잭션 안에서 쓰기만 다시 시도한다. Mongo는 쓰기 오류 하나로 트랜잭션 전체를 abort하므로 몇 번을 해도 실패한다.
    - 해결: 청크 재시도를 빼고, 일시적 실패면 실행기가 **같은 파라미터로 재시작**한다. 재시작은 커밋된 위치부터 새 트랜잭션으로 이어 가는, 3.2에서 검증한 경로다. pricing 5회 중 3회에서 실제로 1회씩 일어났고 모두 COMPLETED로 끝났다.
-2. **Boot `schema.initialize`는 재기동하면 실패하고, 시퀀스는 upsert되지 않는다** (ADR 0014 P-6). 앱이 메타데이터 컬렉션과 시퀀스를 멱등으로 만든다.
-3. **Batch 6.0.6 Mongo 저장소가 실행 조회 때 같은 스텝 실행을 두 번 붙인다.** 실행 요약에서 id로 중복을 제거한다.
-4. **지표 이름 `_created` 접미사:** Prometheus 클라이언트가 `staygate_rates_versions_created_total`을 `staygate_rates_versions_total`로 바꿔 내보냈다. 그래서 이름을 `appended`로 바꿨다. 배치 청크 안의 추가는 커밋 뒤에만 센다 (롤백된 추가 제외).
+2. **청크 트랜잭션 스냅샷으로 최고 버전을 읽어 운영자 변경에 계속 밀렸다** (CI에서 발견, ADR 0014 P-2 개정).
+   - CI 러너에서는 청크 하나가 약 1.5초 걸렸다. 그 사이 커밋된 운영자 변경과 같은 버전 번호를 써서, 재시작 3회가 모두 WriteConflict로 졌다.
+   - 최고 버전을 세션에 묶이지 않는 읽기(최신 커밋 값)로 바꿨다. 결정적 재현 테스트를 추가했다 (`RateVersionAppendTest`: 스냅샷 뒤 커밋 → 청크 안 추가가 다음 번호).
+   - 수정 뒤 배치 중 예약 통합 테스트 ×5에서 자동 재시작 0회(이전 매회 1~2회), 실험 pricing ×2에서도 0회다. 위 3.1의 자동 재시작 수치는 수정 전 측정값이다.
+3. **Boot `schema.initialize`는 재기동하면 실패하고, 시퀀스는 upsert되지 않는다** (ADR 0014 P-6). 앱이 메타데이터 컬렉션과 시퀀스를 멱등으로 만든다.
+4. **Batch 6.0.6 Mongo 저장소가 실행 조회 때 같은 스텝 실행을 두 번 붙인다.** 실행 요약에서 id로 중복을 제거한다.
+5. **지표 이름 `_created` 접미사:** Prometheus 클라이언트가 `staygate_rates_versions_created_total`을 `staygate_rates_versions_total`로 바꿔 내보냈다. 그래서 이름을 `appended`로 바꿨다. 배치 청크 안의 추가는 커밋 뒤에만 센다 (롤백된 추가 제외).
+
+6. **CI에서 k6 요약 파일이 써지지 않았다.** CI(Linux)의 k6 컨테이너는 마운트한 `/out`에 쓸 권한이 없다 (`permission denied`). 실험 스크립트는 요약 파일이 없으면 값을 0으로 읽었다. 그래서 Phase 4 도어락 실험의 CI `result.json` 생명주기 수치도 0이었다 (k6 표준 출력의 실제 값은 정상: `assignTimeouts` 0, `lifecycleErrors` 0). 두 스크립트 모두 표준 출력의 요약 줄에서 읽고, 요약 줄이 없으면 실패하도록 고쳤다.
 
 ## 5. 한계와 다음 개선
 
