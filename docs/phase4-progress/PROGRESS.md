@@ -17,10 +17,10 @@
 | Q10 | 지표·Grafana | DONE | 8b25963 | DoorlockMetricsTest 1 + GrafanaPhase4DashboardTest 3 |
 | Q11 | 실험 doorlock·doorlock-outage, CI, 리포트 05 | DONE | 83080b3, b550a4a | doorlock 1,000건 PASS · outage 10분 PASS(수렴 73초) · modelb 재확인 PASS |
 | Q12 | README, (선택) 422 inbound 기록 | DONE (422는 이월) | f8f62fb | - |
-| 마감 | 코드 리뷰·반복 테스트·PR | DOING | (리뷰 수정 커밋) | 리뷰 9건 반영, 428 tests |
+| 마감 | 코드 리뷰·반복 테스트·PR | DONE | 946ac5f (PR #5 머지) | 리뷰 9건 반영, 428 tests |
 
 ## 현재 작업
-마감: PR·CI·사용자 승인 후 머지
+없음 (Phase 4 종료, PR #5 머지)
 
 ## 다음 작업
-마감: PR·CI·사용자 승인 후 머지
+Phase 5 (`docs/phase5-progress/`)

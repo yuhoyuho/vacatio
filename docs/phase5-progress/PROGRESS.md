@@ -1,0 +1,21 @@
+# Phase 5 진행 상황
+
+기준 문서: ADR 0014, PLAN 5.6·6절(Phase 5). 상태 값: TODO / DOING / DONE / BLOCKED.
+
+| 단위 | 내용 | 상태 | 커밋 | 검증 |
+|---|---|---|---|---|
+| ADR | ADR 0014 | DONE | - | - |
+| R1 | RateVersion source·pricingRunKey, 버전 추가(동시 충돌 재시도), 운영자 요금 변경 API | TODO | - | - |
+| R2 | Spring Batch Mongo JobRepository, 멱등 메타데이터 스키마, STARTED 실행 recover | TODO | - | - |
+| R3 | 점유율 가격 공식, dailyPricingJob (reader·processor·writer) | TODO | - | - |
+| R4 | 청크 실패 후 재시작 → 버전 중복 0 | TODO | - | - |
+| R5 | 배치 중 예약 500건 → 스냅샷 = 견적 100% | TODO | - | - |
+| R6 | 검사기 PriceSnapshotChecks | TODO | - | - |
+| R7 | 운영자 실행 API·스케줄, 지표·Grafana, 실험 스크립트, 리포트 06, README | TODO | - | - |
+| 마감 | 코드 리뷰·반복 테스트·PR | TODO | - | - |
+
+## 현재 작업
+R1
+
+## 다음 작업
+R2
