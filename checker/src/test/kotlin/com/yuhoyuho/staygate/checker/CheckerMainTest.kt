@@ -21,10 +21,11 @@ class CheckerMainTest {
     }
 
     @Test
-    fun `기본 등록 검사는 Phase 1 검사 5종, 모델 B 외부 상태 검사, Phase 4 객실·권한 검사 5종이다`() {
+    fun `기본 등록 검사는 Phase 1 검사 5종, 모델 B 외부 상태 검사, Phase 4 객실·권한 검사 5종, Phase 5 가격 검사 3종이다`() {
         assertThat(registeredChecks.map { it.name }).containsExactly(
             "over-confirm", "counter-range", "counter-match", "ledger-replay", "ledger-reservation", "external-state",
             "room-night-unique", "room-assignment", "rooms-capacity", "credential-window", "credential-desired",
+            "price-snapshot", "rate-version-ref", "rate-version-unique",
         )
     }
 

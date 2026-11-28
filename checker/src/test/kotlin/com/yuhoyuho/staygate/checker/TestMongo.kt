@@ -26,7 +26,7 @@ object TestMongo {
     val database: MongoDatabase get() = client.getDatabase(DB)
 
     fun reset() {
-        listOf("inventory_days", "inventory_ledger", "reservations", "external_reservation_states", "rooms", "room_nights", "credentials").forEach { name ->
+        listOf("inventory_days", "inventory_ledger", "reservations", "external_reservation_states", "rooms", "room_nights", "credentials", "quotes", "rate_versions").forEach { name ->
             database.getCollection(name).drop()
             database.createCollection(name)
         }
@@ -123,6 +123,42 @@ class Seed(private val db: MongoDatabase = TestMongo.database) {
             ),
         )
     }
+
+    /** 요금 버전 (rate_versions, ADR 0014 P-1). [_id]는 core처럼 ObjectId다. */
+    fun rate(id: org.bson.types.ObjectId, roomTypeId: String, date: String, price: Long, version: Int, runKey: String? = null) = apply {
+        val doc = Document(mapOf("_id" to id, "roomTypeId" to roomTypeId, "date" to date, "price" to price, "version" to version, "source" to if (runKey == null) "SEED" else "BATCH"))
+        runKey?.let { doc["pricingRunKey"] = it }
+        db.getCollection("rate_versions").insertOne(doc)
+    }
+
+    /** 견적 (quotes). [nightly]: (date, price, rateVersionId). */
+    fun quote(id: String, roomTypeId: String, nightly: List<Triple<String, Long, String>>, total: Long = nightly.sumOf { it.second }) = apply {
+        db.getCollection("quotes").insertOne(
+            Document(mapOf("_id" to id, "roomTypeId" to roomTypeId, "quantity" to 1, "nightlyPrices" to nightly.map(::nightlyDoc), "total" to total)),
+        )
+    }
+
+    /** 가격 스냅샷이 있는 API 예약. [quoteId]가 null이면 견적 없는 예약(모델 B 모양). */
+    fun priced(
+        id: String,
+        roomTypeId: String,
+        quoteId: String?,
+        nightly: List<Triple<String, Long, String>>,
+        total: Long = nightly.sumOf { it.second },
+        rateVersionIds: List<String> = nightly.map { it.third },
+        status: String = "REJECTED", // 원장이 필요 없는 상태 → 가격 검사만 따로 본다
+    ) = apply {
+        val doc = Document(
+            mapOf(
+                "_id" to id, "source" to "API", "roomTypeId" to roomTypeId, "nights" to nightly.map { it.first }, "status" to status, "quantity" to 1,
+                "priceSnapshot" to Document(mapOf("nightlyPrices" to nightly.map(::nightlyDoc), "total" to total, "rateVersionIds" to rateVersionIds)),
+            ),
+        )
+        quoteId?.let { doc["quoteId"] = it }
+        db.getCollection("reservations").insertOne(doc)
+    }
+
+    private fun nightlyDoc(n: Triple<String, Long, String>) = Document(mapOf("date" to n.first, "price" to n.second, "rateVersionId" to n.third))
 
     /**
      * 한 날짜(total)에 대해 예약 상태 목록을 받아, 앱이 실제로 남겼을 재고 카운터·원장·예약을 일관되게 만든다.
