@@ -1,6 +1,6 @@
 # StayGate
 
-여러 OTA 채널에 같은 객실 재고를 팔 때 **재고·예약 상태가 어긋나지 않게 지키는 정합성 엔진**이다. 범위는 예약·재고(Phase 1), 채널 연동(Phase 2), 운영자 처리·채널 선확정 모델(Phase 3, 지원 가능 MVP), 객실 배정·도어락 출입 권한(Phase 4)이다.
+여러 OTA 채널에 같은 객실 재고를 팔 때 **재고·예약 상태가 어긋나지 않게 지키는 정합성 엔진**이다. 범위는 예약·재고(Phase 1), 채널 연동(Phase 2), 운영자 처리·채널 선확정 모델(Phase 3, 지원 가능 MVP), 객실 배정·도어락 출입 권한(Phase 4), 요금 버전·점유율 가격 배치(Phase 5)이다.
 
 > 모든 연동 계약은 가상(`contracts` 모듈)이며 실제 업체 API를 재현하지 않는다. 채널 8개와 장애는 `channel-simulator`가, 도어락 게이트웨이와 장애는 `doorlock-simulator`가 흉내 낸다.
 
@@ -18,7 +18,7 @@
 - 같은 요청·같은 이벤트를 여러 번 받아도 한 번만 반영된다 (영속 멱등 기록, 생성 키, `inbound_events`)
 - 늦게 도착한 오래된 상태는 새 상태를 덮지 않는다 (리소스 버전, 외부 예약 버전. 취소 v2 → 생성 v1이면 예약 0)
 - 채널 전달은 대상별로 분리되고 상태 기반이라, 한 채널 장애가 다른 채널을 막지 않고 장애가 끝나면 대사가 수렴시킨다
-- 판정은 앱 응답이 아니라 **독립 검사기**(`checker`)가 Mongo를 직접 읽어 한다 (초과 확정, 카운터, 원장 재생, 원장 대응, 외부 상태 일관성, 채널 수렴, 객실 배정·권한, 도어락 안전성·수렴)
+- 판정은 앱 응답이 아니라 **독립 검사기**(`checker`)가 Mongo를 직접 읽어 한다 (초과 확정, 카운터, 원장 재생, 원장 대응, 외부 상태 일관성, 채널 수렴, 객실 배정·권한, 도어락 안전성·수렴, 가격 스냅샷·요금 버전)
 
 객실 배정과 출입 권한 (Phase 4, ADR 0013):
 
@@ -34,17 +34,26 @@
 
 배정 보장의 전제: 미래 선배정 없음, 같은 타입 객실은 모두 동등, 고장·판매 중지 객실 없음, 숙박 중 객실 이동 없음, 재고 total ≤ 객실 수.
 
+가격과 배치 (Phase 5, ADR 0014):
+
+| 성질 | 보장 / 측정 | 근거 |
+|---|---|---|
+| 가격 변경 중 예약 스냅샷 | **사용한 견적과 100% 같다** (HOLD는 견적에서만 가격을 가져온다. 요금은 추가만 하는 버전) | 리포트 06: 배치 반복 + 운영자 변경 중 예약 500건 ×5, 검사기 위반 0 |
+| 배치 재시작 후 요금 버전 중복 | **0** (청크 쓰기와 읽은 위치가 한 트랜잭션 + 실행 키 고유 인덱스) | 리포트 06: 360항목 배치 도중 kill -9 → 재시작 ×4, 날짜마다 1개 |
+| 배치 중 쓰기 충돌 | 실행기가 같은 파라미터로 재시작 (커밋된 위치부터). Batch 청크 재시도는 Mongo에서 쓰지 않는다 | 리포트 06 4절, `PricingRestartTest` |
+| 가격 공식 | 기준가(운영자·시드 최고 버전) × 점유율 구간 배수, 100원 단위. 매일 00:10, 운영자 API로도 실행 | `PricingPolicyTest`, `PricingJobTest` |
+
 ## 구성
 
 | 모듈 | 역할 | 포트 |
 |---|---|---|
-| `core` | 견적·예약·재고·Outbox·전달 워커(채널·도어락)·대사·모델 B 수신·리뷰 큐·객실 배정·출입 권한·운영자 API | 8080 (로컬 실험은 18080) |
+| `core` | 견적·예약·재고·Outbox·전달 워커(채널·도어락)·대사·모델 B 수신·리뷰 큐·객실 배정·출입 권한·요금 버전·가격 배치(Spring Batch)·운영자 API | 8080 (로컬 실험은 18080) |
 | `channel-simulator` | 가짜 OTA 8개: 수신 계약, 장애 주입, 채널 역할 예약(모델 A HOLD / 모델 B 선확정 웹훅) | 8081 |
 | `contracts` | core와 시뮬레이터가 공유하는 가상 연동 계약 (Spring 의존성 없음) | - |
 | `checker` | 독립 정합성 검사기 (종료 코드 0 위반 없음 / 1 위반 / 2 판정 불가) | - |
 | `doorlock-simulator` | 가짜 도어락 게이트웨이: 권한 버전·회수 묘비, HMAC 검증, 출입 판정, 장애 주입(실패·타임아웃·지연 적용·전면 장애) | 8082 |
 
-스택: Kotlin 2.3 · JDK 21 · Spring Boot 4.1 (MVC) · MongoDB 7.0 단일 노드 replica set · Redis · Micrometer/Prometheus/Grafana · Testcontainers · k6
+스택: Kotlin 2.3 · JDK 21 · Spring Boot 4.1 (MVC) · MongoDB 7.0 단일 노드 replica set · Redis · Spring Batch 6 (Mongo JobRepository) · Micrometer/Prometheus/Grafana · Testcontainers · k6
 
 ```text
 채널(모델 A) ── HMAC ──▶ /channel-api/{ch}/holds·confirm·cancel ─┐
@@ -59,6 +68,8 @@
 
 체크인 당일 00:05~ 배정 워커 → 예약 ASSIGNED + RoomNight + 권한 v1(Outbox CREDENTIAL) → 도어락 전달 작업 → 도어락
 취소·체크아웃 → 권한 v2 REVOKED → 같은 경로      1분 도어락 대사 · 30초 회수 확인 감시(2분 경보 / 15분 운영자 큐)
+
+매일 00:10·운영자 API → dailyPricingJob: inventory_days(점유율) → 목표 가격 → 청크 트랜잭션 안 BATCH 요금 버전 추가 → 다음 견적부터 적용
 ```
 
 ## 실행
@@ -81,6 +92,8 @@ scripts/experiment-phase2.sh modelb        # 모델 B (airbnb·booking), 웹훅 
 VUS=10 DURATION=1m scripts/experiment-phase2.sh modelb   # CI 축소판
 scripts/experiment-doorlock.sh doorlock        # 예약 1,000건 생명주기 + 도어락 실패 30%·타임아웃 5%·지연 적용 5%
 scripts/experiment-doorlock.sh doorlock-outage # 도어락 100% 장애 10분 → 해제 후 수렴 (결과 build/experiments/doorlock/)
+scripts/experiment-pricing.sh pricing          # 배치 반복 + 운영자 요금 변경 중 예약 500건 → 스냅샷 = 견적
+scripts/experiment-pricing.sh pricing-crash    # 배치 도중 kill -9 → 재시작 → 요금 버전 중복 0 (결과 build/experiments/pricing/)
 ```
 
 > 로컬 판정용 빌드는 `./gradlew cleanTest build --no-build-cache`로 한다. 빌드 캐시가 켜져 있어 Docker 없이 돈 결과(skip)가 되살아날 수 있다.
@@ -96,6 +109,7 @@ scripts/experiment-doorlock.sh doorlock-outage # 도어락 100% 장애 10분 →
 | 운영자 | `GET /admin/deliveries?status=FAILED·DLQ`, `POST /admin/deliveries/{id}/retry` | 재처리는 작업을 다시 열기만 한다 (전송은 워커) |
 | 운영자 | `GET /admin/reservations/{id}/timeline`, `GET·POST /admin/reconciliation-runs[?target=doorlock]` | 타임라인은 Outbox·원장·전달·받은 이벤트·외부 상태·리뷰 항목을 모은다 |
 | 운영자 (프런트) | `POST /admin/reservations/{id}/check-in·check-out` | 체크아웃이 권한을 회수한다. 숙박 중(CHECKED_IN) 취소는 409 |
+| 운영자 (가격) | `POST /admin/rate-versions`, `POST·GET /admin/pricing-runs` | 요금 변경은 MANUAL 버전 추가. 배치는 비동기 202, 같은 실행 키(runDate#trigger)는 409 |
 | core → 도어락 | `PUT /doorlock/credentials/{credentialId}` | HMAC `X-Doorlock-Signature`, 같거나 낮은 버전은 STALE |
 
 ## 증거 (실험 리포트)
@@ -107,6 +121,7 @@ scripts/experiment-doorlock.sh doorlock-outage # 도어락 100% 장애 10분 →
 | [03 U0 전파 지연 미달](docs/experiments/03-u0-propagation-failure.md) | 정상 50 VU 전파 p95 < 2초 목표 | **로컬 단일 PC에서 미달** (2초 안 89~93%, 필요 95%). 다중 인스턴스 재측정 예정 (ADR 0011) |
 | [04 채널 모델 B](docs/experiments/04-model-b.md) | 웹훅 지연으로 초과 판매 재현, 탐지·보류·운영자 처리 | 50 VU 3분: 외부 판매 531 = 기록 531, 미탐지 0, 확보 실패 303건 전부 PENDING_REVIEW, 중앙 재고 초과 0, 수렴 26초. 순서 역전 50% 변형에서 예약 부활 0 (7절 정정: external-state는 Phase 4에서 고친 CLI로 재확인) |
 | [05 객실 배정·도어락](docs/experiments/05-doorlock.md) | 예약 1,000건 생명주기, 도어락 장애 지속 / 전면 장애 10분 | 안전성(되살아난 권한·배정 충돌·유효기간 밖 권한) 모든 표본 0. 장애 지속 중 5분 내 반영 100%·p95 10초, 전면 장애 해제 후 73초에 수렴 |
+| [06 가격·Batch](docs/experiments/06-pricing-batch.md) | 배치 반복 + 운영자 변경 중 예약 500건, 배치 도중 kill -9 재시작 | 500/500 스냅샷 = 사용한 견적 (×5, 예약 뒤 가격이 바뀐 예약 457~500건), kill -9 시점 커밋 150/360 → 재시작 → 날짜마다 BATCH 버전 1개 (×4), 검사기 위반 0 |
 
 ## 한계 (정직하게)
 
@@ -117,9 +132,10 @@ scripts/experiment-doorlock.sh doorlock-outage # 도어락 100% 장애 10분 →
 - **채널·도어락 시뮬레이터:** 실제 OTA·도어락이 아니다. 상태는 메모리에만 있고, 재시작은 "상태를 잃는" 장애로 쓴다.
 - **도어락:** "늦은 명령 거절"은 도어락이 권한별 버전과 회수 묘비를 유지한다는 가상 계약 위에 있다. 상태 유실 뒤 도착한 늦은 명령은 막지 못하고 대사가 다시 회수한다. 장애 중에는 회수가 확인될 때까지 출입할 수 있는 창이 생긴다 (경보·운영자 큐로 관리, 유효기간이 끝나면 도어락이 만료).
 - **객실:** 객실 변경·업그레이드, 숙박 중 이동, 조기 체크아웃 정산은 범위 밖이다. 숙박이 시작된 뒤(CHECKED_IN·CHECKED_OUT)의 외부 취소는 외부 상태로만 남는다 (정산·환불은 범위 밖).
-- **범위 밖 (이후 Phase):** 동적 가격·Batch(5), 채널 어댑터 유형 2·3(7).
+- **가격 배치:** 시작 시 중단된 실행 정리는 단일 인스턴스 전제다. 실행 키마다 날짜당 한 번만 가격을 바꾼다. 재시작 위치는 읽은 건수라, 실행 사이에 재고 문서 집합이 바뀌면 일부 날짜가 그 실행에서 빠질 수 있다 (중복은 고유 인덱스가 막는다).
+- **범위 밖 (이후 Phase):** 채널 어댑터 유형 2·3(7).
 
 ## 설계 기록
 
 - 기획 기준: [`docs/PLAN.md`](docs/PLAN.md) (v3.1). 이후 변경은 ADR로만 남긴다.
-- ADR: [`docs/adr/`](docs/adr/) — 0001 재고 원천은 Mongo · 0002 채널 확정 모델 A/B · 0003 상태 기반 Outbox 전달 · 0004 시뮬레이터 별도 프로세스 · 0005 검사기 모듈 · 0006 Mongo 7.0 · 0007 Phase 1 세부 · 0008 Phase 2 세부 · 0009·0010·0011 전파 지연 · 0012 Phase 3 모델 B·운영자 API · 0013 Phase 4 객실 배정·도어락 권한
+- ADR: [`docs/adr/`](docs/adr/) — 0001 재고 원천은 Mongo · 0002 채널 확정 모델 A/B · 0003 상태 기반 Outbox 전달 · 0004 시뮬레이터 별도 프로세스 · 0005 검사기 모듈 · 0006 Mongo 7.0 · 0007 Phase 1 세부 · 0008 Phase 2 세부 · 0009·0010·0011 전파 지연 · 0012 Phase 3 모델 B·운영자 API · 0013 Phase 4 객실 배정·도어락 권한 · 0014 Phase 5 요금 버전·가격 배치

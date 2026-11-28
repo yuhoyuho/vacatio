@@ -14,6 +14,12 @@
 | 2026-11-28 | R5 | 2차 | FAIL — 배치 실행 1회 FAILED: 청크 트랜잭션 WriteConflict, Batch 청크 재시도 소진 (아래 TS) |
 | 2026-11-28 | R5 | 수정 후 ×5 (`--rerun`) | 5/5. 매회 예약 500/500 스냅샷 = 견적, 예약 뒤 가격이 바뀐 예약 495~497/500, 배치 4~5회, 자동 재시작 1~2회, 검사기 위반 0 |
 | 2026-11-28 | R4 | PricingRestartTest (일시적 실패 자동 재시작 추가) | 4/4 |
+| 2026-11-28 | R7 | PricingAdminTest·PricingMetricsTest·GrafanaPhase5DashboardTest | 3·2·3 통과 (지표 `_created` 접미사 문제 발견 → `appended`) |
+| 2026-11-28 | R7 | experiment-pricing.sh pricing-crash 1차 | FAIL — 스크립트가 복구된 이전 실행(FAILED)을 재시작 결과로 읽음 → 요청 전 최대 실행 id보다 새 실행만 보게 수정 |
+| 2026-11-28 | R7 | pricing-crash ×4 | PASS: 커밋 150/360 → 재기동 STARTED 1→0 → 재시작 read 210 → 360·날짜당 1·검사기 위반 0 |
+| 2026-11-28 | R7 | pricing 시행착오 | ① `$runs회` bash 변수 이름에 한글 바이트가 붙음 → `${}` ② 이전 실행의 Redis 멱등 캐시 → 실행별 키 + FLUSHALL ③ 결정적 분포로 매진 20 → 재고 120 ④ 자동 재시작 사이 FAILED를 최종으로 읽음 → 2초 뒤 재확인 ⑤ 18080을 다른 로컬 앱(Ock backend)이 사용 → CORE_PORT=18180 ⑥ k6 → 호스트 dial timeout → 연결 실패 재전송 |
+| 2026-11-28 | R7 | pricing ×5 (CORE_PORT=18180) | PASS: 500/500, 예약 뒤 가격 변경 457~500, 배치 7~38회, 자동 재시작 0~1, 검사기 위반 0 |
+| 2026-11-28 | R7 | PricingJobTest (스케줄 경로 추가) | 8/8 |
 
 ## 트러블 슈팅
 - **Batch 6.0.6 Mongo `JobRepository.getJobExecutions`가 같은 스텝 실행을 두 번 붙임**

@@ -143,4 +143,17 @@ class PricingJobTest(
         assertThat(recent.map { it.status }).containsOnly(BatchStatus.COMPLETED)
         assertThat(recent.map { it.writeCount }).containsExactly(0L, 1L)
     }
+
+    @Test
+    fun `매일 스케줄은 숙소 시간대 오늘을 trigger scheduled로 돌리고 같은 날 두 번째 호출은 건너뛴다`() {
+        val today = LocalDate.now(clock.withZone(com.yuhoyuho.staygate.core.common.time.PROPERTY_ZONE))
+        fx.room("rt", today, days = 1, total = 10)
+        sell("rt", today, held = 0, confirmed = 9)
+
+        runner.runScheduled()
+        runner.runScheduled()
+
+        assertThat(runner.recent(limit = 10).map { it.runKey to it.status }).containsExactly("$today#scheduled" to BatchStatus.COMPLETED)
+        assertThat(batchVersions()).hasSize(1)
+    }
 }
