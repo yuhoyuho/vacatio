@@ -14,6 +14,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.data.domain.Sort
+import org.springframework.data.mongodb.SessionSynchronization
 import org.springframework.data.mongodb.core.MongoTemplate
 import org.springframework.data.mongodb.core.query.Criteria
 import org.springframework.data.mongodb.core.query.Query
@@ -58,6 +59,14 @@ internal const val RUN_KEY_INDEX = "room_type_date_run_key"
  */
 @Component
 class RateOperations(private val mongoTemplate: MongoTemplate, private val clock: Clock, private val meterRegistry: MeterRegistry) {
+
+    /**
+     * 트랜잭션 세션에 묶이지 않는 읽기 (ADR 0014 P-2 개정). 배치 청크 트랜잭션은 시작 시점 스냅샷을 보므로, 그 안에서 최고 버전을 읽으면
+     * 청크가 도는 동안 커밋된 운영자 변경과 같은 번호를 써서 WriteConflict가 난다 (CI에서 재시작 3회 모두 소진, Phase 5 TS).
+     * 최신 커밋 값으로 번호를 정하면 충돌 창이 청크 전체에서 삽입 순간으로 줄어든다. 중복은 여전히 고유 인덱스가 막는다.
+     */
+    private val committedReads = MongoTemplate(mongoTemplate.mongoDatabaseFactory, mongoTemplate.converter)
+        .apply { setSessionSynchronization(SessionSynchronization.NEVER) }
 
     init {
         // 충돌이 한 번도 없어도 0으로 내보낸다 (대시보드가 "데이터 없음" 대신 0을 보이게)
@@ -128,7 +137,8 @@ class RateOperations(private val mongoTemplate: MongoTemplate, private val clock
         RateVersion::class.java,
     )
 
-    private fun latest(roomTypeId: String, date: LocalDate): RateVersion? = mongoTemplate.findOne(
+    /** 최고 버전은 트랜잭션 스냅샷이 아니라 최신 커밋 값에서 읽는다 ([committedReads]). */
+    private fun latest(roomTypeId: String, date: LocalDate): RateVersion? = committedReads.findOne(
         Query(Criteria.where("roomTypeId").`is`(roomTypeId).and("date").`is`(StayDates.key(date)))
             .with(Sort.by(Sort.Direction.DESC, "version")).limit(1),
         RateVersion::class.java,

@@ -30,6 +30,7 @@ class RateVersionAppendTest(
     @Autowired private val rates: RateOperations,
     @Autowired private val holds: HoldService,
     @Autowired private val fx: Fixtures,
+    @Autowired private val transactionManager: org.springframework.transaction.PlatformTransactionManager,
 ) : IntegrationTestBase() {
 
     private val roomType = "deluxe"
@@ -135,5 +136,21 @@ class RateVersionAppendTest(
         assertThat(snapshot.total).isEqualTo(100_000L)
         assertThat(snapshot.rateVersionIds).containsExactly(quote.nightlyPrices.single().rateVersionId)
         assertThat(fx.quote(roomType, date, date.plusDays(1)).total).isEqualTo(150_000L)
+    }
+
+    @Test
+    fun `배치 청크 트랜잭션의 스냅샷 뒤에 다른 쪽이 버전을 커밋해도 청크 안의 추가는 충돌 없이 그다음 번호를 쓴다`() {
+        // CI에서 발견 (Phase 5 TS): 청크 시작 스냅샷으로 최고 버전을 읽으면, 그 사이 커밋된 운영자 변경과 같은 번호를 써서 WriteConflict
+        rates.seed(roomType, date, 100_000)
+        val tx = org.springframework.transaction.support.TransactionTemplate(transactionManager)
+
+        val created = tx.execute {
+            rates.base(roomType, date) // 청크의 processor처럼 먼저 읽어 스냅샷을 잡는다
+            java.util.concurrent.CompletableFuture.runAsync { rates.append(roomType, date, 120_000, RateSource.MANUAL) }.get()
+            rates.appendOnce(roomType, date, 130_000, RateSource.BATCH, pricingRunKey = "2026-12-01#t1")
+        }!!
+
+        assertThat(created.version).isEqualTo(3)
+        assertThat(versions().map { it.version to it.source }).containsExactly(1 to RateSource.SEED, 2 to RateSource.MANUAL, 3 to RateSource.BATCH)
     }
 }
