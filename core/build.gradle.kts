@@ -8,9 +8,11 @@ dependencies {
     implementation(libs.spring.boot.starter.data.mongodb)
     implementation(libs.spring.boot.starter.data.redis)
     implementation(libs.spring.boot.starter.validation)
+    implementation(libs.spring.boot.starter.batch.data.mongodb)
 
     testImplementation(libs.spring.boot.starter.data.mongodb.test)
     testImplementation(libs.spring.boot.starter.data.redis.test)
+    testImplementation(libs.spring.boot.starter.batch.data.mongodb.test)
     testImplementation(libs.spring.boot.testcontainers)
     testImplementation(libs.testcontainers.junit.jupiter)
     testImplementation(libs.testcontainers.mongodb)

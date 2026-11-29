@@ -36,4 +36,8 @@ enum class ErrorCode(val status: HttpStatus) {
     DELIVERY_IN_FLIGHT(HttpStatus.CONFLICT),
     NOTHING_TO_RETRY(HttpStatus.CONFLICT),
     ADMIN_UNAUTHORIZED(HttpStatus.UNAUTHORIZED),
+
+    // 가격 배치 (ADR 0014 P-7)
+    PRICING_RUN_ALREADY_COMPLETED(HttpStatus.CONFLICT),
+    PRICING_RUN_IN_PROGRESS(HttpStatus.CONFLICT),
 }

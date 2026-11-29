@@ -1,0 +1,127 @@
+{
+  "uid": "staygate-phase5",
+  "title": "StayGate · Phase 5 가격·Batch",
+  "description": "점유율 가격 배치 실행 결과(상태별), 일시적 실패(쓰기 충돌)로 인한 자동 재시작, 요금 버전 추가(출처별: 운영자·배치, 배치는 커밋된 것만), 요금 버전 번호 충돌. 스냅샷 = 견적 100%와 요금 버전 중복 0은 독립 검사기(price-snapshot·rate-version-ref·rate-version-unique)로 판정하고, 이 대시보드는 진행 상황을 본다. 지표 이름은 GrafanaPhase5DashboardTest·PricingMetricsTest가 앱 코드와 맞춰 본다.",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "5s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "가격 배치 실행 (상태별, 1시간)",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (status) (increase(staygate_pricing_runs_total[1h]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "자동 재시작 (일시적 실패 → 같은 파라미터 재시작, 1시간)",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(staygate_pricing_auto_restarts_total[1h])",
+          "legendFormat": "재시작"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "요금 버전 추가 (출처별, 분당)",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (source) (rate(staygate_rates_versions_appended_total[1m])) * 60",
+          "legendFormat": "{{source}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "요금 버전 번호 충돌 (운영자 변경 재계산, 5분)",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(staygate_rates_version_conflicts_total[5m])",
+          "legendFormat": "충돌"
+        }
+      ]
+    }
+  ]
+}

@@ -137,6 +137,14 @@ jobs:
       - name: Phase 4 experiment (reduced, doorlock outage 1m)
         run: SKIP_BUILD=1 RESERVATIONS=200 VUS=10 OUTAGE_AFTER=20 OUTAGE=60 CONVERGE_LIMIT=300 scripts/experiment-doorlock.sh doorlock-outage
 
+      # Phase 5 가격·Batch (ADR 0014): 배치 반복 + 운영자 요금 변경 중 예약 500건 → 스냅샷 = 견적 100%·요금 버전 중복 0 (검사기),
+      # 배치 도중 kill -9 → 재기동 recover → 재시작 → 날짜마다 BATCH 버전 1개. 둘 다 짧아서 로컬과 같은 조건으로 돈다.
+      - name: Phase 5 experiment (pricing during 500 bookings)
+        run: SKIP_BUILD=1 scripts/experiment-pricing.sh pricing
+
+      - name: Phase 5 experiment (pricing crash restart)
+        run: SKIP_BUILD=1 scripts/experiment-pricing.sh pricing-crash
+
       - name: Upload experiment results
         if: always()
         uses: actions/upload-artifact@v4
@@ -145,6 +153,7 @@ jobs:
           path: |
             build/experiments/phase2/
             build/experiments/doorlock/
+            build/experiments/pricing/
           retention-days: 7
           if-no-files-found: ignore
 
