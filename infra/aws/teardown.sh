@@ -21,7 +21,7 @@ for sg in $(aws ec2 describe-security-groups --filters "Name=tag:Project,Values=
 done
 
 if aws ec2 describe-key-pairs --key-names "$key_name" > /dev/null 2>&1; then
-    aws ec2 delete-key-pair --key-name "$key_name"
+    aws ec2 delete-key-pair --key-name "$key_name" > /dev/null
     log "키 페어 삭제 $key_name"
 fi
 rm -f "$key_file" "$state_file"
