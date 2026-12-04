@@ -136,8 +136,9 @@ wait_up() {
 
 start_core() {
     if [ "$remote" = 1 ]; then
+        # nohup만 백그라운드로 보낸다 (&&로 이은 목록 전체를 &로 보내면 SSH 출력이 java가 끝날 때까지 열려 $(...)가 돌아오지 않는다)
         local pid
-        pid="$(rsh "$CORE_HOST" "mkdir -p staygate-logs && STAYGATE_ADMIN_TOKEN='$admin_token' nohup java -jar '$core_jar' --server.port=$core_port \
+        pid="$(rsh "$CORE_HOST" "mkdir -p staygate-logs; STAYGATE_ADMIN_TOKEN='$admin_token' nohup java -jar '$core_jar' --server.port=$core_port \
             --spring.mongodb.uri='$MONGO_URI' --spring.data.redis.host=$DATA_HOST --staygate.channels.base-url=$sim \
             --staygate.reservation.hold-ttl=${HOLD_TTL:-30s} ${model_b:+--staygate.channels.model-b=$model_b} ${CORE_ARGS:-} \
             >> staygate-logs/core-$run.log 2>&1 < /dev/null & echo \$!")"
@@ -159,7 +160,7 @@ start_core() {
 start_sim() {
     if [ "$remote" = 1 ]; then
         local pid
-        pid="$(rsh "$SIM_HOST" "mkdir -p staygate-logs && nohup java -jar '$sim_jar' --server.port=$sim_port --channelsim.core.base-url=$core \
+        pid="$(rsh "$SIM_HOST" "mkdir -p staygate-logs; nohup java -jar '$sim_jar' --server.port=$sim_port --channelsim.core.base-url=$core \
             ${model_b:+--channelsim.model-b=$model_b} >> staygate-logs/sim-$run.log 2>&1 < /dev/null & echo \$!")"
         echo "$SIM_HOST $pid" >> "$remote_pids"
         wait_up "$sim/actuator/health/readiness" channel-simulator
@@ -285,7 +286,7 @@ if [ "$remote" = 1 ]; then
     # 호스트별 CPU 사용률 (5초 간격). 미달일 때 병목 위치를 말하기 위한 기록 (ADR 0015-7)
     for role in data core sim; do
         case $role in data) h=$DATA_HOST ;; core) h=$CORE_HOST ;; sim) h=$SIM_HOST ;; esac
-        rsh "$h" "mkdir -p staygate-logs && nohup vmstat 5 > staygate-logs/vmstat-$role-$run.log 2>&1 < /dev/null &" || fail "vmstat 시작 실패 ($role)"
+        rsh "$h" "mkdir -p staygate-logs; nohup vmstat 5 > staygate-logs/vmstat-$role-$run.log 2>&1 < /dev/null &" || fail "vmstat 시작 실패 ($role)"
     done
     vmstat 5 > "$out/vmstat-driver-$run.log" 2>&1 &
     echo $! >> "$pids_file"

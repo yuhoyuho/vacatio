@@ -14,6 +14,7 @@ log "운영자 공인 IP $my_ip (SSH 허용 대상), 리전 $AWS_REGION, 가용 
 
 # 1. 키 페어 (개인 키는 로컬 ~/.ssh에만, 저장소에 두지 않는다)
 if [ ! -f "$key_file" ]; then
+    mkdir -p "$(dirname "$key_file")" && chmod 700 "$(dirname "$key_file")"
     aws ec2 create-key-pair --key-name "$key_name" --key-type ed25519 \
         --tag-specifications "ResourceType=key-pair,Tags=[{Key=Project,Value=$project_tag}]" \
         --query KeyMaterial --output text > "$key_file"

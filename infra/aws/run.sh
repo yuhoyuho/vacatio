@@ -14,17 +14,18 @@ case "$cmd" in
     start)
         mode="${2:?모드가 필요합니다 (normal|faults|isolation|kill-worker|modelb)}"
         shift 2
-        rsh "$DRIVER_PUBLIC" 'pgrep -f experiment-phase2.sh >/dev/null' && die "driver에서 이미 실험이 돌고 있습니다 (run.sh status)"
+        rsh "$DRIVER_PUBLIC" "pgrep -f '[e]xperiment-phase2.sh' >/dev/null" && die "driver에서 이미 실험이 돌고 있습니다 (run.sh status)"
         env_args="REMOTE=1 CORE_HOST=$CORE_PRIVATE SIM_HOST=$SIM_PRIVATE DATA_HOST=$DATA_PRIVATE"
         env_args="$env_args MONGO_URI='mongodb://$DATA_PRIVATE:27017/staygate?directConnection=true'"
         env_args="$env_args SSH_KEY=/home/ec2-user/.ssh/staygate-exp.pem SKIP_BUILD=1 STAYGATE_JDK=/usr/lib/jvm/java-21-amazon-corretto"
         for kv in "$@"; do env_args="$env_args $kv"; done
         stamp="$(date +%Y%m%d-%H%M%S)"
-        rsh "$DRIVER_PUBLIC" "cd $remote_root && mkdir -p build && nohup env $env_args scripts/experiment-phase2.sh $mode > build/remote-$mode-$stamp.log 2>&1 < /dev/null &"
+        # 서브셸로 감싸야 SSH가 바로 돌아온다 (목록 전체를 &로 보내면 SSH 출력이 실험이 끝날 때까지 열려 있다)
+        rsh "$DRIVER_PUBLIC" "cd $remote_root && mkdir -p build && (nohup env $env_args scripts/experiment-phase2.sh $mode > build/remote-$mode-$stamp.log 2>&1 < /dev/null &)"
         log "시작: $mode ($*) → driver:$remote_root/build/remote-$mode-$stamp.log"
         ;;
     status)
-        if rsh "$DRIVER_PUBLIC" 'pgrep -f experiment-phase2.sh >/dev/null'; then log "실행 중"; else log "실행 중인 실험 없음"; fi
+        if rsh "$DRIVER_PUBLIC" "pgrep -f '[e]xperiment-phase2.sh' >/dev/null"; then log "실행 중"; else log "실행 중인 실험 없음"; fi
         rsh "$DRIVER_PUBLIC" "cd $remote_root/build 2>/dev/null && f=\$(ls -t remote-*.log 2>/dev/null | head -1) && [ -n \"\$f\" ] && echo \"== \$f\" && tail -5 \"\$f\"" || true
         ;;
     fetch)
