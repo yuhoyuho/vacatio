@@ -47,7 +47,8 @@ internal fun runChecker(uri: String, checks: List<Check>): Int = try {
         println("StayGate consistency checker: ${report.summary()}")
         report.exitCode
     }
-} catch (e: Exception) {
+} catch (e: Throwable) {
+    // Error(메모리 부족 등)도 판정 불가다. 잡지 않으면 JVM 기본 종료 코드 1이 되어 "위반 있음"과 구분되지 않는다 (EC2 재측정에서 발견)
     // URI는 자격 증명을 담을 수 있으므로 출력하지 않는다.
     System.err.println("StayGate consistency checker: ERROR ${e.javaClass.simpleName}: ${e.message}")
     2

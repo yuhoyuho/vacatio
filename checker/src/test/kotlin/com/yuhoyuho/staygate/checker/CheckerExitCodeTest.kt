@@ -31,4 +31,16 @@ class CheckerExitCodeTest {
 
         assertThat(runChecker(TestMongo.uri, registeredChecks)).isEqualTo(1)
     }
+
+    @Test
+    fun `검사 중 Error(메모리 부족 등)가 나도 위반(1)이 아니라 판정 불가(2)다`() {
+        // EC2 재측정에서 발견: driver(4GB) 기본 힙으로 10분치 문서를 읽다 OutOfMemoryError → JVM 기본 종료 코드 1 → "위반"으로 판정됐다
+        Seed().consistent("deluxe", "2026-12-24", total = 2, statuses = listOf("CONFIRMED"))
+        val exploding = object : Check {
+            override val name = "exploding"
+            override fun run(context: SnapshotContext): List<Violation> = throw OutOfMemoryError("Java heap space (simulated)")
+        }
+
+        assertThat(runChecker(TestMongo.uri, listOf(exploding))).isEqualTo(2)
+    }
 }
