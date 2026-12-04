@@ -21,6 +21,9 @@
 #   CPU_LIMITS=1  단일 PC에서 구성 요소별 CPU 몫을 고정한다 (논리 코어 12개 기준 Mongo 5 · core 3 · 시뮬레이터 2 · k6 1 · OS 1)
 #                 MONGO_CPUS·K6_CPUS = Docker 사용량 상한, CORE_AFFINITY·SIM_AFFINITY = Windows 코어 마스크 (16진수)
 #                 Docker 쪽은 사용량 할당이라 고정 코어와 겹칠 수 있다 (총량 경쟁만 막는다)
+#   REMOTE=1  다중 인스턴스 (ADR 0015): core·시뮬레이터를 다른 호스트에서 SSH로 띄우고 Mongo는 URI로 접속한다. 판정 코드는 같다.
+#             필수: CORE_HOST SIM_HOST DATA_HOST(사설 IP), MONGO_URI. 선택: SSH_KEY(~/.ssh/staygate-exp.pem) SSH_USER(ec2-user)
+#             jar는 모든 호스트의 같은 경로(이 저장소 위치)에 있어야 한다 (infra/aws/deploy.sh). 호스트별 CPU 사용률(vmstat)을 기록한다
 # 주의: 실험 DB의 문서를 모두 지운다 (EXPERIMENT_RESET=0이면 지우지 않음). 로컬 8080은 다른 앱이 쓸 수 있어 core 기본 포트는 18080.
 set -euo pipefail
 
@@ -64,17 +67,48 @@ export STAYGATE_ADMIN_TOKEN="$admin_token"
 sim="http://localhost:$sim_port"
 compose="docker compose -f $root/infra/docker-compose.yml"
 checker="$root/checker/build/install/checker/bin/checker"
+remote="${REMOTE:-0}"
+if [ "$remote" = 1 ]; then
+    : "${CORE_HOST:?REMOTE=1에는 CORE_HOST가 필요합니다}" "${SIM_HOST:?SIM_HOST가 필요합니다}" "${DATA_HOST:?DATA_HOST가 필요합니다}" "${MONGO_URI:?MONGO_URI가 필요합니다}"
+    ssh_key="${SSH_KEY:-$HOME/.ssh/staygate-exp.pem}"
+    ssh_user="${SSH_USER:-ec2-user}"
+    core="http://$CORE_HOST:$core_port"
+    sim="http://$SIM_HOST:$sim_port"
+    export STAYGATE_MONGO_URI="$MONGO_URI" # 검사기
+fi
 
 log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$out/run.log"; }
 fail() { log "FAIL: $*"; exit 1; }
-mongo_eval() { $compose exec -T mongo mongosh --quiet staygate --eval "$1"; }
+# 원격 호스트에서 명령 실행 (REMOTE=1)
+rsh() { local host="$1"; shift; ssh -i "$ssh_key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 "$ssh_user@$host" "$@"; }
+mongo_eval() {
+    if [ "$remote" = 1 ]; then docker run --rm --network host mongo:7.0.45 mongosh "$MONGO_URI" --quiet --eval "$1"
+    else $compose exec -T mongo mongosh --quiet staygate --eval "$1"; fi
+}
 # Git Bash(Windows)에서 docker -v에 넘길 경로
 hostpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
 
 pids_file="$out/pids"
 : > "$pids_file"
+# 원격 프로세스 "host pid" 목록 (REMOTE=1). 정리할 때 SSH로 끈다
+remote_pids="$out/remote-pids"
+: > "$remote_pids"
+collected=0
+# 원격 로그·vmstat을 가져오고 호스트별 vmstat을 멈춘다 (결과 작성 전과 종료 시, 한 번만)
+collect_remote() {
+    [ "$remote" = 1 ] && [ $collected -eq 0 ] || return 0
+    collected=1
+    for h in "$DATA_HOST" "$CORE_HOST" "$SIM_HOST"; do rsh "$h" "pkill -f 'vmstat 5' || true" 2>/dev/null || true; done
+    pkill -f 'vmstat 5' 2>/dev/null || true
+    for role in data core sim; do
+        case $role in data) h=$DATA_HOST ;; core) h=$CORE_HOST ;; sim) h=$SIM_HOST ;; esac
+        scp -q -i "$ssh_key" -o BatchMode=yes "$ssh_user@$h:staygate-logs/*-$run.log" "$out/" 2>/dev/null || true
+    done
+}
 cleanup() {
     while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$pids_file"
+    while read -r host pid; do rsh "$host" "kill $pid" 2>/dev/null || true; done < "$remote_pids"
+    collect_remote
     # Mongo CPU 상한은 실험 동안만 건다
     # docker update는 상한을 0(없음)으로 되돌리지 못한다 → Docker VM 코어 수 전체(= 사실상 상한 없음)로 돌린다
     [ -z "$mongo_cpus" ] || docker update --cpus "$(docker info --format "{{.NCPU}}")" "$($compose ps -q mongo)" > /dev/null 2>&1 || true
@@ -101,6 +135,17 @@ wait_up() {
 }
 
 start_core() {
+    if [ "$remote" = 1 ]; then
+        local pid
+        pid="$(rsh "$CORE_HOST" "mkdir -p staygate-logs && STAYGATE_ADMIN_TOKEN='$admin_token' nohup java -jar '$core_jar' --server.port=$core_port \
+            --spring.mongodb.uri='$MONGO_URI' --spring.data.redis.host=$DATA_HOST --staygate.channels.base-url=$sim \
+            --staygate.reservation.hold-ttl=${HOLD_TTL:-30s} ${model_b:+--staygate.channels.model-b=$model_b} ${CORE_ARGS:-} \
+            >> staygate-logs/core-$run.log 2>&1 < /dev/null & echo \$!")"
+        echo "$pid" > "$out/core.pid"
+        echo "$CORE_HOST $pid" >> "$remote_pids"
+        wait_up "$core/actuator/health/readiness" core
+        return
+    fi
     java $(jvm_cpu_opts "$core_mask") -jar "$core_jar" --server.port="$core_port" \
         --staygate.channels.base-url="$sim" \
         --staygate.reservation.hold-ttl="${HOLD_TTL:-30s}" ${model_b:+--staygate.channels.model-b=$model_b} ${CORE_ARGS:-} \
@@ -112,6 +157,14 @@ start_core() {
 }
 
 start_sim() {
+    if [ "$remote" = 1 ]; then
+        local pid
+        pid="$(rsh "$SIM_HOST" "mkdir -p staygate-logs && nohup java -jar '$sim_jar' --server.port=$sim_port --channelsim.core.base-url=$core \
+            ${model_b:+--channelsim.model-b=$model_b} >> staygate-logs/sim-$run.log 2>&1 < /dev/null & echo \$!")"
+        echo "$SIM_HOST $pid" >> "$remote_pids"
+        wait_up "$sim/actuator/health/readiness" channel-simulator
+        return
+    fi
     java $(jvm_cpu_opts "$sim_mask") -jar "$sim_jar" --server.port="$sim_port" --channelsim.core.base-url="$core" \
         ${model_b:+--channelsim.model-b=$model_b} >> "$out/sim.log" 2>&1 &
     echo $! >> "$pids_file"
@@ -228,10 +281,21 @@ case "$mode" in
         log "모델 B 채널 $model_b, 웹훅 장애: $mb_faults" ;;
 esac
 
+if [ "$remote" = 1 ]; then
+    # 호스트별 CPU 사용률 (5초 간격). 미달일 때 병목 위치를 말하기 위한 기록 (ADR 0015-7)
+    for role in data core sim; do
+        case $role in data) h=$DATA_HOST ;; core) h=$CORE_HOST ;; sim) h=$SIM_HOST ;; esac
+        rsh "$h" "mkdir -p staygate-logs && nohup vmstat 5 > staygate-logs/vmstat-$role-$run.log 2>&1 < /dev/null &" || fail "vmstat 시작 실패 ($role)"
+    done
+    vmstat 5 > "$out/vmstat-driver-$run.log" 2>&1 &
+    echo $! >> "$pids_file"
+fi
 log "k6 시작 ($k6_image)"
-MSYS_NO_PATHCONV=1 docker run --rm ${k6_cpus:+--cpus "$k6_cpus"} --add-host=host.docker.internal:host-gateway \
+if [ "$remote" = 1 ]; then k6_sim="$sim"; k6_core="$core"; k6_net="--network=host"
+else k6_sim="http://host.docker.internal:$sim_port"; k6_core="http://host.docker.internal:$core_port"; k6_net="--add-host=host.docker.internal:host-gateway"; fi
+MSYS_NO_PATHCONV=1 docker run --rm ${k6_cpus:+--cpus "$k6_cpus"} $k6_net \
     -v "$(hostpath "$root/scripts/k6"):/scripts:ro" -v "$(hostpath "$out"):/out" \
-    -e SIM_URL="http://host.docker.internal:$sim_port" -e CORE_URL="http://host.docker.internal:$core_port" \
+    -e SIM_URL="$k6_sim" -e CORE_URL="$k6_core" \
     -e ROOM_TYPES="$rooms" -e START_DATE="$start_date" -e DAYS="$days" -e VUS="$vus" -e DURATION="$duration" -e CANCEL_RATIO="$cancel_ratio" \
     -e MODEL_B_CHANNELS="$model_b" -e MODEL_B_RATIO="${MODEL_B_RATIO:-0.3}" \
     "$k6_image" run --quiet /scripts/phase2.js > "$out/k6.log" 2>&1 &
@@ -248,7 +312,8 @@ started=$(date +%s)
 while kill -0 "$k6_pid" 2>/dev/null; do
     if [ "$mode" = "kill-worker" ] && [ $killed -eq 0 ] && [ $(( $(date +%s) - started )) -ge 30 ]; then
         log "core 강제 종료 (kill -9) → 5초 뒤 재시작"
-        kill -9 "$(cat "$out/core.pid")" 2>/dev/null || true
+        if [ "$remote" = 1 ]; then rsh "$CORE_HOST" "kill -9 $(cat "$out/core.pid")" || true
+        else kill -9 "$(cat "$out/core.pid")" 2>/dev/null || true; fi
         sleep 5
         start_core
         killed=1
@@ -297,7 +362,8 @@ dispatch_avg_events="$(curl -fs "$core/actuator/prometheus" | awk '/^staygate_ou
 stats="$(curl -fs "$sim/admin/stats")"
 echo "$stats" > "$out/sim-stats.json"
 dup_applies=$(echo "$stats" | grep -o '"duplicateApplies":[0-9]*' | awk -F: '{s += $2} END {print s + 0}')
-anomalies=$(grep -o '"bookingAnomalies": *[0-9]*' "$out/k6-summary.json" 2>/dev/null | grep -o '[0-9]*$' || echo "?")
+# k6 요약은 표준 출력 줄에서 읽는다 (CI의 k6 컨테이너는 /out에 쓰지 못한다 → 요약 파일이 없을 수 있다)
+anomalies=$(grep -m1 'k6 summary' "$out/k6.log" | grep -o '"bookingAnomalies": *[0-9]*' | grep -o '[0-9]*$' || echo "?")
 
 # 모델 B 판정 재료 (ADR 0012): 시뮬레이터가 센 외부 판매 vs core 기록. 탐지 = 확보 실패로 PENDING_REVIEW를 새로 만든 수(누적)
 mb_sold=0; mb_failed=0; mb_reordered=0; mb_states=0; mb_undetected=0; mb_confirmed=0; mb_pending=0; mb_cancelled=0; mb_price=0; mb_conflicts=0
@@ -339,6 +405,20 @@ if curl -fs "http://localhost:9090/-/ready" >/dev/null 2>&1; then
     prom_buckets=$(curl -fs "http://localhost:9090/api/v1/query?query=count(staygate_delivery_propagation_seconds_bucket)" | grep -o '"[0-9]*"\]' | tr -d '"]' || echo 0)
 fi
 
+# 호스트별 CPU (REMOTE=1): vmstat의 사용률(100 - idle) 평균·최대와 steal 평균. 첫 줄(부팅 이후 평균)은 뺀다
+host_cpu="n/a"
+if [ "$remote" = 1 ]; then
+    collect_remote
+    host_cpu=""
+    for role in data core sim driver; do
+        f="$out/vmstat-$role-$run.log"
+        [ -f "$f" ] || { host_cpu="$host_cpu $role=missing"; continue; }
+        host_cpu="$host_cpu $(awk -v r="$role" '$1 ~ /^[0-9]+$/ { n++; if (n == 1) next; busy = 100 - $15; s += busy; st += $17; if (busy > m) m = busy; c++ }
+            END { if (c) printf "%s=avg%.0f%%/max%.0f%%/steal%.1f%%", r, s / c, m, st / c; else printf "%s=n/a", r }' "$f")"
+    done
+    host_cpu="${host_cpu# }"
+fi
+
 cat > "$out/result.json" <<EOF
 {
   "mode": "$mode", "vus": $vus, "duration": "$duration", "roomTypes": $room_count, "days": $days, "total": $total,
@@ -355,7 +435,8 @@ cat > "$out/result.json" <<EOF
   "modelB": { "channels": "$model_b", "sold": $mb_sold, "externalStates": $mb_states, "undetected": $mb_undetected,
               "detectedConflicts": $mb_conflicts, "confirmed": $mb_confirmed, "pendingReview": $mb_pending, "cancelled": $mb_cancelled,
               "priceMismatchItems": $mb_price, "reorderedSales": $mb_reordered, "failedWebhooks": $mb_failed, "detectionP95Seconds": "$mb_detection" },
-  "prometheusPropagationBucketSeries": "$prom_buckets"
+  "prometheusPropagationBucketSeries": "$prom_buckets",
+  "remote": "$remote", "hostCpu": "$host_cpu"
 }
 EOF
 tee -a "$out/run.log" < "$out/result.json"
