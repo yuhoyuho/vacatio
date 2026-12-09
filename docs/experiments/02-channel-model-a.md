@@ -71,3 +71,5 @@
 - U0의 개선과 재측정은 [실험 03](03-u0-propagation-failure.md)에 있다. 결과: 로컬 단일 PC에서 default 50 VU의 2초 안 전파 비율 89.2~93.1%(필요 95%), wide p95 22.9~28.6초로 미달. 정합성과 회귀 실험(faults·isolation·kill-worker·CI 축소)은 통과.
 - 6472be5부터 이벤트 시각 정의가 바뀌어(ADR 0010-1) 이 리포트의 전파 지연 수치와 그대로 비교할 수 없다.
 - 다중 인스턴스 환경에서 다시 측정한다 (ADR 0011).
+
+> 대시보드 화면: 2026-12-09에 이 실험을 다시 돌리며 캡처한 Grafana 화면은 [dashboards.md](dashboards.md#phase-12-채널-장애-주입-모델-a)에 있다 (Phase 1·2, 수치는 재실행 값).

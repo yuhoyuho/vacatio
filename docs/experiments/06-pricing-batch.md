@@ -89,3 +89,5 @@
 - 재시작 위치는 커서 reader의 읽은 건수다. 실행 사이에 `inventory_days` 문서 집합이 바뀌면 일부 날짜가 그 실행에서 빠질 수 있다. 중복은 고유 인덱스가 막는다. 재고 문서는 시드 뒤 추가·삭제가 없어서 현재 범위에서는 일어나지 않는다.
 - 운영자 변경과 배치가 같은 날짜에 몰리면 운영자 요청이 버전 번호 충돌로 재계산하고, 5회를 넘기면 503이다 (`staygate_rates_version_conflicts_total`).
 - 실험의 시간 축은 실제 시계다. 매일 00:10 스케줄은 `runScheduled`가 `runDate = 오늘(Asia/Seoul)`, trigger `scheduled`로 돌고 같은 날 두 번째 호출은 건너뛰는 것까지만 통합 테스트로 확인했다 (`PricingJobTest`). cron 발화와 자정 경계 실험은 하지 않았다.
+
+> 대시보드 화면: 2026-12-09에 이 실험을 다시 돌리며 캡처한 Grafana 화면은 [dashboards.md](dashboards.md#phase-5-가격batch)에 있다 (Phase 5, 수치는 재실행 값).
