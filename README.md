@@ -2,6 +2,8 @@
 
 여러 OTA 채널에 같은 객실 재고를 팔 때 **재고·예약 상태가 어긋나지 않게 지키는 정합성 엔진**이다. 범위는 예약·재고(Phase 1), 채널 연동(Phase 2), 운영자 처리·채널 선확정 모델(Phase 3, 지원 가능 MVP), 객실 배정·도어락 출입 권한(Phase 4), 요금 버전·점유율 가격 배치(Phase 5)이다.
 
+**상태:** 기획서([`docs/PLAN.md`](docs/PLAN.md) v3.1)의 필수 범위 Phase 0~6을 마쳤다. Phase 6에서는 전파 지연을 EC2 다중 인스턴스에서 다시 재서 미달을 확정했다. 선택 과제인 Phase 7은 착수하지 않았다 ([진행 단계](#진행-단계)).
+
 > 모든 연동 계약은 가상(`contracts` 모듈)이며 실제 업체 API를 재현하지 않는다. 채널 8개와 장애는 `channel-simulator`가, 도어락 게이트웨이와 장애는 `doorlock-simulator`가 흉내 낸다.
 
 ## 한눈에: 과제 → 설계 → 결과
@@ -107,6 +109,8 @@ scripts/experiment-pricing.sh pricing          # 배치 반복 + 운영자 요�
 scripts/experiment-pricing.sh pricing-crash    # 배치 도중 kill -9 → 재시작 → 요금 버전 중복 0 (결과 build/experiments/pricing/)
 ```
 
+전파 지연 다중 인스턴스 재측정 (AWS EC2 4대, ADR 0015): `infra/aws/provision.sh` → `deploy.sh` → `run.sh start <mode>` → `teardown.sh` ([`infra/aws/README.md`](infra/aws/README.md)). 판정은 로컬과 같은 스크립트(`experiment-phase2.sh`, `REMOTE=1`)가 한다.
+
 > 로컬 판정용 빌드는 `./gradlew cleanTest build --no-build-cache`로 한다. 빌드 캐시가 켜져 있어 Docker 없이 돈 결과(skip)가 되살아날 수 있다.
 
 ## API 요약
@@ -144,7 +148,22 @@ scripts/experiment-pricing.sh pricing-crash    # 배치 도중 kill -9 → 재�
 - **도어락:** "늦은 명령 거절"은 도어락이 권한별 버전과 회수 묘비를 유지한다는 가상 계약 위에 있다. 상태 유실 뒤 도착한 늦은 명령은 막지 못하고 대사가 다시 회수한다. 장애 중에는 회수가 확인될 때까지 출입할 수 있는 창이 생긴다 (경보·운영자 큐로 관리, 유효기간이 끝나면 도어락이 만료).
 - **객실:** 객실 변경·업그레이드, 숙박 중 이동, 조기 체크아웃 정산은 범위 밖이다. 숙박이 시작된 뒤(CHECKED_IN·CHECKED_OUT)의 외부 취소는 외부 상태로만 남는다 (정산·환불은 범위 밖).
 - **가격 배치:** 시작 시 중단된 실행 정리는 단일 인스턴스 전제다. 실행 키마다 날짜당 한 번만 가격을 바꾼다. 재시작 위치는 읽은 건수라, 실행 사이에 재고 문서 집합이 바뀌면 일부 날짜가 그 실행에서 빠질 수 있다 (중복은 고유 인덱스가 막는다).
-- **범위 밖 (이후 Phase):** 채널 어댑터 유형 2·3(7).
+- **범위 밖 (Phase 7, 선택, 미착수):** 채널 어댑터 유형 2(필드·코드 체계 차이 + 호출 제한)·유형 3(변경 피드 폴링 + API 버전), 전파 지연 개선(Outbox Change Streams 전환 포함), EC2 상시 배포, Redis Lua 재고 차감 비교.
+
+## 진행 단계
+
+| Phase | 내용 | 결과 | PR |
+|---|---|---|---|
+| 0 | 범위 고정·뼈대 (모듈, CI, Mongo 7.0 replica set) | 완료 | [#1](https://github.com/yuhoyuho/vacatio/pull/1) |
+| 1 | 예약·재고: 견적, 여러 날짜 원자적 HOLD, 영속 멱등성, 독립 검사기 | 완료 (리포트 01) | [#2](https://github.com/yuhoyuho/vacatio/pull/2) |
+| 2 | 채널 연동, 모델 A: Outbox → 대상별 전달, 상태 기반 전송, 대사 | 완료 (리포트 02). 50 VU 전파 p95는 미달 (ADR 0009) | [#3](https://github.com/yuhoyuho/vacatio/pull/3) |
+| 3 | 운영과 증거 (지원 가능 MVP): 모델 B 수신·리뷰 큐·운영자 API, 전파 지연 개선 | 완료 (리포트 03·04). 전파 지연 미달 기록 (ADR 0011) | [#4](https://github.com/yuhoyuho/vacatio/pull/4) |
+| 4 | 객실 배정·도어락 출입 권한 | 완료 (리포트 05) | [#5](https://github.com/yuhoyuho/vacatio/pull/5) |
+| 5 | 요금 버전·점유율 가격 배치 (Spring Batch) | 완료 (리포트 06) | [#6](https://github.com/yuhoyuho/vacatio/pull/6) |
+| 6 | 지원 자료 연결: 전파 지연 EC2 재측정, README 요약표 | 완료. 재측정도 미달 → 확정 (리포트 03 9절, ADR 0016) | [#7](https://github.com/yuhoyuho/vacatio/pull/7)·[#8](https://github.com/yuhoyuho/vacatio/pull/8)·[#9](https://github.com/yuhoyuho/vacatio/pull/9) |
+| 7 | (선택) 위 "범위 밖" 항목 | 미착수 | - |
+
+Phase별 진행 기록(단위 작업·테스트 결과·이월 항목): [`docs/phase3-progress/`](docs/phase3-progress/) ~ [`docs/phase6-progress/`](docs/phase6-progress/).
 
 ## 설계 기록
 
