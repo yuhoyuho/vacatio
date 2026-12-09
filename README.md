@@ -138,6 +138,10 @@ scripts/experiment-pricing.sh pricing-crash    # 배치 도중 kill -9 → 재�
 | [05 객실 배정·도어락](docs/experiments/05-doorlock.md) | 예약 1,000건 생명주기, 도어락 장애 지속 / 전면 장애 10분 | 안전성(되살아난 권한·배정 충돌·유효기간 밖 권한) 모든 표본 0. 장애 지속 중 5분 내 반영 100%·p95 10초, 전면 장애 해제 후 73초에 수렴 |
 | [06 가격·Batch](docs/experiments/06-pricing-batch.md) | 배치 반복 + 운영자 변경 중 예약 500건, 배치 도중 kill -9 재시작 | 500/500 스냅샷 = 사용한 견적 (×5, 예약 뒤 가격이 바뀐 예약 457~500건), kill -9 시점 커밋 150/360 → 재시작 → 날짜마다 BATCH 버전 1개 (×4), 검사기 위반 0 |
 
+실행 중 Grafana 대시보드 화면은 [대시보드 화면](docs/experiments/dashboards.md)에 있다. 2026-12-09에 같은 스크립트를 다시 돌리며 캡처했고, 화면의 수치는 재실행 값이다.
+
+[![Phase 4 도어락 대시보드: 장애 지속 중 5분 내 반영 100%](docs/experiments/img/phase4-doorlock.png)](docs/experiments/dashboards.md)
+
 ## 한계 (정직하게)
 
 - **전파 지연:** 정상 50 VU에서 전파 p95 < 2초는 **미달**이다. 로컬 단일 PC에서 2초 안 전파 89~93%, 구성 요소를 EC2 4대(각 2 vCPU)로 나눈 재측정에서 71~85%(wide 10~12%)였다. 재측정의 병목은 Mongo CPU(wide에서 평균 96~98%)다. 개선 후보(Mongo 증설, 채널 일괄 전송, 리소스 단위 전달 상태)는 Phase 7로 둔다 (리포트 03 9절, ADR 0015·0016).

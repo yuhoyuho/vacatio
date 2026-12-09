@@ -69,3 +69,5 @@
 
 - 1절 판정 ④의 external-state는 위 실행들에서 **검사기 CLI가 돌리지 않았다.** CLI의 검사 목록(`checksFor`)이 Phase 2 때의 Phase 1 검사 5종으로 시작했기 때문이다 (리포트 05 5절 2번). 통합 테스트(`ModelBReceiveTest` 등의 IndependentChecker)에서는 돌았다.
 - 고친 CLI로 축소 실험(10 VU · 1분)을 다시 돌렸다: external-state 포함 검사 12종 위반 0, 외부 판매 274 = 외부 상태 274, 미탐지 0, 수렴 40초. 결론은 바뀌지 않는다.
+
+> 대시보드 화면: 2026-12-09에 이 실험을 다시 돌리며 캡처한 Grafana 화면은 [dashboards.md](dashboards.md#phase-3-모델-b-채널-선확정)에 있다 (Phase 3, 수치는 재실행 값).
